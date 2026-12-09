@@ -235,8 +235,10 @@ ${indent(8, yamlencode(cluster_autoscaler_tolerations))}
             value: '${snapshot_id}'
           - name: HCLOUD_NETWORK
             value: '${ipv4_subnet_id}'
+          %{~ if enable_ipv4 || enable_ipv6 ~}
           - name: HCLOUD_FIREWALL
             value: '${firewall_id}'
+          %{~ endif ~}
           - name: HCLOUD_PUBLIC_IPV4
             value: '${enable_ipv4}'
           - name: HCLOUD_PUBLIC_IPV6

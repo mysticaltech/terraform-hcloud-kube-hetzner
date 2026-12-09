@@ -79,6 +79,8 @@ annotations at the chart-specific Service annotation path, Cilium values keep
 decode as YAML, rendered shell passes `bash -n`, and static-agent private IPv4
 allocation preserves the v2 per-nodepool formula while remaining unique across
 shared-subnet nodepools.
+It also checks autoscaler firewall attachment across all eight IPv4, IPv6, and
+NAT-router combinations, with the effective flags from `autoscaler-agents.tf`.
 
 When adding a new `*_values_default` heredoc or high-risk rendered template, add
 it to `scripts/render_harness.py` with a structure assertion instead of a large
