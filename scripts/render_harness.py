@@ -2678,6 +2678,54 @@ def run_autoscaler_manifest_checks(scratch: TerraformScratch) -> None:
         fail("autoscaler extra args", f"decoded extra args tail was {command[-2:]!r}")
     print_pass("autoscaler extra args", "YAML-sensitive extra args decode as exact command list items")
 
+    # Evaluate the caller's expressions so NAT overrides use production code.
+    source = (REPO_ROOT / "autoscaler-agents.tf").read_text(encoding="utf-8")
+    public_flags = {}
+    for name in ("enable_ipv4", "enable_ipv6"):
+        matches = re.findall(rf"^\s*{name}\s*=\s*(.+)$", source, re.MULTILINE)
+        if len(matches) != 1:
+            fail("autoscaler firewall", f"expected one {name} assignment")
+        public_flags[name] = matches[0]
+    flags = ", ".join(f"{name} = {expression}" for name, expression in public_flags.items())
+
+    for nat in (False, True):
+        for ipv4 in (False, True):
+            for ipv6 in (False, True):
+                label = f"autoscaler firewall (ipv4={ipv4}, ipv6={ipv6}, nat={nat})"
+                (scratch.root / "autoscaler_network.tf.json").write_text(json.dumps({
+                    "variable": {
+                        "autoscaler_enable_public_ipv4": {"default": ipv4},
+                        "autoscaler_enable_public_ipv6": {"default": ipv6},
+                    },
+                    "locals": {"use_nat_router": nat},
+                }), encoding="utf-8")
+                encoded = scratch.console(
+                    'jsonencode([for document in split("\\n---\\n", templatefile('
+                    f'{hcl_string(path)}, merge(local.autoscaler_manifest_vars, {{{flags}}}))) '
+                    ': yamldecode(document)])'
+                )
+                documents = json.loads(json.loads(encoded))
+                deployment = next(doc for doc in documents if doc["kind"] == "Deployment")
+                entries = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+                env = {entry["name"]: entry.get("value") for entry in entries}
+                if len(env) != len(entries):
+                    fail(label, "duplicate environment variable names")
+                effective_ipv4, effective_ipv6 = ipv4 and not nat, ipv6 and not nat
+                expected = {
+                    "HCLOUD_PUBLIC_IPV4": str(effective_ipv4).lower(),
+                    "HCLOUD_PUBLIC_IPV6": str(effective_ipv6).lower(),
+                    "HCLOUD_NETWORK": render_vars["ipv4_subnet_id"],
+                }
+                for name, value in expected.items():
+                    if env.get(name) != value:
+                        fail(label, f"expected {name}={value!r}, got {env.get(name)!r}")
+                if effective_ipv4 or effective_ipv6:
+                    if env.get("HCLOUD_FIREWALL") != render_vars["firewall_id"]:
+                        fail(label, "public nodes must retain the configured firewall")
+                elif "HCLOUD_FIREWALL" in env:
+                    fail(label, "private-only nodes must omit HCLOUD_FIREWALL")
+                print_pass(label, "effective public flags and firewall match")
+
 
 def run_kubeconfig_checks(scratch: TerraformScratch) -> None:
     cert_blob = "ZGVmYXVsdAdefaultXYZ"

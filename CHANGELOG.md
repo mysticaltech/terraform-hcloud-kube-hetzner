@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🐛 Bug Fixes
+
+- Omit `HCLOUD_FIREWALL` for private-only autoscaler nodes, including NAT-router configurations. Public nodes retain the configured firewall.
+
 ## [3.2.1] - 2026-09-09
 
 ### ⚠️ Upgrade Notes
