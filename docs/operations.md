@@ -64,6 +64,15 @@ export KUBECONFIG=/<path-to>/clustername_kubeconfig.yaml
 
 ---
 
+## CoreDNS AAAA filtering
+
+On IPv4-only K3s and RKE2 clusters, kube-hetzner suppresses CoreDNS AAAA answers by default.
+Clusters with IPv6 skip this filter.
+
+Set `enable_ipv4_only_coredns_aaaa_filter = false` to skip filter installation and its CoreDNS restart before and after Kustomize.
+The setting applies when post-installation commands run.
+This setting does not remove an existing filter or prevent other CoreDNS changes from Helm or Kustomize.
+
 ## CNI Options
 
 Default is **Flannel**. Switch by setting `cni_plugin` to `"calico"` or `"cilium"`.

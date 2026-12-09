@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🚀 New Features
+
+- Add `enable_ipv4_only_coredns_aaaa_filter` (default `true`) for K3s and RKE2. Set `false` to skip filter installation and its CoreDNS restart. Existing filters remain unchanged. Clusters with IPv6 continue to skip the filter.
+
 ## [3.2.1] - 2026-09-09
 
 ### ⚠️ Upgrade Notes

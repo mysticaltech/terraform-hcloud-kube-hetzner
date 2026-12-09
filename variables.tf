@@ -2942,6 +2942,13 @@ variable "control_plane_load_balancer_enable_public_network" {
   description = "Enable the public interface for the control plane load balancer. Defaults to true. When disabled with nat_router enabled, the NAT router automatically forwards kubernetes_api_port to the private control plane load balancer."
 }
 
+variable "enable_ipv4_only_coredns_aaaa_filter" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Suppress all CoreDNS AAAA answers on IPv4-only clusters. False skips filter installation and its CoreDNS restart, but does not remove a pre-existing filter. IPv6 clusters always skip this filter."
+}
+
 variable "dns_servers" {
   type = list(string)
 
