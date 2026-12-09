@@ -80,6 +80,10 @@ decode as YAML, rendered shell passes `bash -n`, and static-agent private IPv4
 allocation preserves the v2 per-nodepool formula while remaining unique across
 shared-subnet nodepools.
 
+It also evaluates all four CoreDNS AAAA filter guards for K3s and RKE2.
+The matrix covers IPv4/IPv6 with the flag omitted, `false`, `true`, and `null`.
+It checks default script preservation and empty filter commands with `false`, not live DNS behavior.
+
 When adding a new `*_values_default` heredoc or high-risk rendered template, add
 it to `scripts/render_harness.py` with a structure assertion instead of a large
 snapshot. Prefer assertions for paths and invariants that have caused live-gate

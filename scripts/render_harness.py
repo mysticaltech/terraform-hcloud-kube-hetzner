@@ -2787,6 +2787,68 @@ def run_shell_checks(scratch: TerraformScratch) -> None:
         bash_syntax_check(name, script)
 
 
+def run_coredns_aaaa_filter_checks() -> None:
+    """Evaluate the four production guards with the actual input declaration."""
+    flag = "enable_ipv4_only_coredns_aaaa_filter"
+    script_name = "ipv4_only_coredns_aaaa_filter_script"
+    source = (REPO_ROOT / "init.tf").read_text(encoding="utf-8")
+    declaration = re.search(
+        rf'variable "{flag}" \{{[^}}]*\}}', VARIABLES_TF.read_text(encoding="utf-8")
+    )
+    if declaration is None:
+        fail("CoreDNS AAAA filter", f"missing input {flag}")
+    for contract in ("type=bool", "nullable=false"):
+        if contract not in normalize_hcl(declaration.group()):
+            fail("CoreDNS AAAA filter", f"input requires {contract}")
+
+    callers = []
+    clis = ("kubectl", "/opt/bin/kubectl --kubeconfig=/etc/rancher/rke2/rke2.yaml")
+    for resource in ("kustomization", "rke2_kustomization"):
+        start = source.index(f'resource "terraform_data" "{resource}" {{')
+        end = source.find('\nresource "', start + 1)
+        block = source[start:end if end != -1 else len(source)]
+        matches = list(re.finditer(
+            rf"^[ \t]*([^\n]+\?\s*\[\]\s*:\s*\[\s*\n"
+            rf"\s*replace\(local\.{script_name},[^\n]+\)\s*\n\s*\])",
+            block, re.MULTILINE,
+        ))
+        if len(matches) != 2 or block.count(f"local.{script_name}") != 2:
+            fail("CoreDNS AAAA filter", f"{resource}: expected two guarded calls")
+        apply_cli = "kubectl" if resource == "kustomization" else "${local.kubectl_cli}"
+        apply = block.index(f'"{apply_cli} apply -k /var/post_install"')
+        if not matches[0].end() < apply < matches[1].start():
+            fail("CoreDNS AAAA filter", f"{resource}: expected calls before and after apply")
+        callers.extend(match.group(1) for match in matches)
+    if source.count(f"local.{script_name}") != 4:
+        fail("CoreDNS AAAA filter", "expected exactly four production calls")
+
+    script = extract_heredoc(script_name)
+    with tempfile.TemporaryDirectory(prefix="kh-coredns-") as directory:
+        root = Path(directory)
+        scratch = TerraformScratch(root, {})
+        (root / "coredns.tf").write_text(
+            declaration.group() + '\nvariable "test_ipv6" { type = bool }\n'
+            + "locals {\n  cluster_has_ipv6 = var.test_ipv6\n"
+            + f"  kubectl_cli = {hcl_value(clis[1])}\n"
+            + f"  {script_name} = {hcl_value(script)}\n}}\n",
+            encoding="utf-8",
+        )
+        expression = "jsonencode([" + ", ".join(callers).replace("\n", " ") + "])"
+        for enabled in ("omitted", False, True, None):
+            for ipv6 in (False, True):
+                inputs = {"test_ipv6": ipv6}
+                if enabled != "omitted":
+                    inputs[flag] = enabled
+                (root / "terraform.tfvars.json").write_text(json.dumps(inputs), encoding="utf-8")
+                calls = json.loads(json.loads(scratch.console(expression)))
+                active = enabled is not False and not ipv6
+                expected = [[script.replace("__KUBECTL__", cli)] if active else []
+                            for cli in clis for _ in range(2)]
+                if calls != expected:
+                    fail("CoreDNS AAAA filter", f"flag={enabled}, ipv6={ipv6}: unexpected commands")
+    print_pass("CoreDNS AAAA filter", "four guards: false/true/omitted/null × IPv4/IPv6; K3s and RKE2")
+
+
 def run_kustomization_path_checks(scratch: TerraformScratch) -> None:
     suffix = json.loads(
         json.loads(
@@ -2877,6 +2939,7 @@ def main() -> int:
         run_autoscaler_overlay_node_ip_checks()
         run_autoscaler_manifest_checks(scratch)
         run_kubeconfig_checks(scratch)
+        run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)

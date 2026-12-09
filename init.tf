@@ -935,7 +935,7 @@ resource "terraform_data" "kustomization" {
       EOT
       ]
       ,
-      local.cluster_has_ipv6 ? [] : [
+      !var.enable_ipv4_only_coredns_aaaa_filter || local.cluster_has_ipv6 ? [] : [
         replace(local.ipv4_only_coredns_aaaa_filter_script, "__KUBECTL__", "kubectl")
       ],
       [
@@ -951,7 +951,7 @@ resource "terraform_data" "kustomization" {
         # Ready, set, go for the kustomization
         "kubectl apply -k /var/post_install",
       ],
-      local.cluster_has_ipv6 ? [] : [
+      !var.enable_ipv4_only_coredns_aaaa_filter || local.cluster_has_ipv6 ? [] : [
         replace(local.ipv4_only_coredns_aaaa_filter_script, "__KUBECTL__", "kubectl")
       ],
       var.enable_system_upgrade_controller ? [
@@ -1424,7 +1424,7 @@ resource "terraform_data" "rke2_kustomization" {
       EOT
       ]
       ,
-      local.cluster_has_ipv6 ? [] : [
+      !var.enable_ipv4_only_coredns_aaaa_filter || local.cluster_has_ipv6 ? [] : [
         replace(local.ipv4_only_coredns_aaaa_filter_script, "__KUBECTL__", local.kubectl_cli)
       ],
       [
@@ -1442,7 +1442,7 @@ resource "terraform_data" "rke2_kustomization" {
         "echo 'Applying everything in /var/post_install...'",
         "${local.kubectl_cli} apply -k /var/post_install",
       ],
-      local.cluster_has_ipv6 ? [] : [
+      !var.enable_ipv4_only_coredns_aaaa_filter || local.cluster_has_ipv6 ? [] : [
         replace(local.ipv4_only_coredns_aaaa_filter_script, "__KUBECTL__", local.kubectl_cli)
       ],
       [
