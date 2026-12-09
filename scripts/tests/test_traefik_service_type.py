@@ -46,25 +46,14 @@ def version_configuration(repo: Path) -> str:
                           for name in inputs)
     # The fallback permits a regression run against the original buggy source.
     switch = "local.traefik_service_type_in_spec" if len(attributes) == 4 else "true"
-    return variables + '\nlocals {\n' + '\n'.join(attributes) + '\n' + (
-        'traefik_render_vars = merge(local.render_vars, {\n'
-        ' local = merge(local.render_vars.local, {\n'
-        f'  traefik_service_type_in_spec = {switch}\n'
-        ' })\n})\n}\n'
-    )
-
-
-def run_helm(chart: Path, values: str, root: Path, env: dict[str, str]) -> str:
-    path = root / "helm-values.yaml"
-    path.write_text(values)
-    result = subprocess.run(
-        ["helm", "template", "traefik", str(chart), "--namespace", "traefik",
-         "--kube-version", "1.32.0", "--show-only", "templates/service.yaml",
-         "--values", str(path)],
-        env=env, text=True, capture_output=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
+    return '\n'.join([variables, 'locals {', *attributes, f'''
+  traefik_render_vars = merge(local.render_vars, {{
+    local = merge(local.render_vars.local, {{
+      traefik_service_type_in_spec = {switch}
+    }})
+  }})
+}}
+'''])
 
 
 def check_helm(chart: Path, values: str, modern: bool, root: Path,
@@ -85,20 +74,28 @@ def check_helm(chart: Path, values: str, modern: bool, root: Path,
     UniqueKeysLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
                                     unique_mapping)
 
-    def service(manifest):
-        documents = list(yaml.load_all(manifest, Loader=UniqueKeysLoader))
+    def service(values):
+        path = root / "helm-values.yaml"
+        path.write_text(values)
+        result = subprocess.run(
+            ["helm", "template", "traefik", str(chart), "--namespace", "traefik",
+             "--kube-version", "1.32.0", "--show-only", "templates/service.yaml",
+             "--values", str(path)], env=env, text=True, capture_output=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        documents = list(yaml.load_all(result.stdout, Loader=UniqueKeysLoader))
         services = [document for document in documents
                     if isinstance(document, dict) and document.get("kind") == "Service"]
         assert len(services) == 1, services
         return services[0]
 
-    initial = service(run_helm(chart, values, root, env))
+    initial = service(values)
     assert initial["spec"]["type"] == "LoadBalancer", initial
     for service_type in ("ClusterIP", "NodePort"):
         document = yaml.safe_load(values)
         target = document["service"]["spec"] if modern else document["service"]
         target["type"] = service_type
-        changed = service(run_helm(chart, yaml.safe_dump(document), root, env))
+        changed = service(yaml.safe_dump(document))
         assert changed["spec"]["type"] == service_type, changed
         assert changed["metadata"] == initial["metadata"]
         assert changed["spec"]["ports"] == initial["spec"]["ports"]
@@ -106,7 +103,7 @@ def check_helm(chart: Path, values: str, modern: bool, root: Path,
         # The old key is schema-valid but ignored: a default-LB test alone misses it.
         document = yaml.safe_load(values)
         document["service"]["type"] = "ClusterIP"
-        ignored = service(run_helm(chart, yaml.safe_dump(document), root, env))
+        ignored = service(yaml.safe_dump(document))
         assert ignored["spec"]["type"] == "LoadBalancer", ignored
     print(f"PASS {chart.name}: Helm schema, unique keys, LB/ClusterIP/NodePort semantics")
 
@@ -132,12 +129,11 @@ def main() -> None:
         template = scratch.write_template("traefik", render.extract_heredoc("traefik_values_default"))
         main_tf = root / "main.tf"
         main_tf.write_text(main_tf.read_text() + version_configuration(repo))
+        values_expression = f'templatefile({json.dumps(str(template))}, local.traefik_render_vars)'
         (root / "outputs.tf.json").write_text(json.dumps({"output": {
             "version": {"value": "${local.traefik_version}"},
-            "values": {"value": '${templatefile(' + json.dumps(str(template)) +
-                       ', local.traefik_render_vars)}'},
-            "decoded": {"value": '${yamldecode(templatefile(' + json.dumps(str(template)) +
-                        ', local.traefik_render_vars))}'},
+            "values": {"value": f'${{{values_expression}}}'},
+            "decoded": {"value": f'${{yamldecode({values_expression})}}'},
         }}))
 
         def checked(*command, expression=None):

@@ -2747,7 +2747,7 @@ image:
 
 ```terraform
   # Traefik, all Traefik helm values can be found at https://github.com/traefik/traefik-helm-chart/blob/master/traefik/values.yaml
-  # Chart v40+ uses service.spec.type; for earlier chart pins, put type directly under service.
+  # For charts before v40, use service.type instead of service.spec.type.
   # The following is an example, please note that the current indentation inside the EOT is important.
   /*   traefik_values = <<-EOT
 deployment:

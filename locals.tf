@@ -377,7 +377,7 @@ EOT
   cert_manager_version   = local.addon_version_inputs.cert_manager == "latest" ? "*" : coalesce(local.addon_version_inputs.cert_manager, local.addon_default_versions.cert_manager)
   rancher_version        = local.addon_version_inputs.rancher == "latest" ? "*" : coalesce(local.addon_version_inputs.rancher, local.addon_default_versions.rancher)
 
-  # Chart v40 moved service.type into service.spec; floating versions follow the modern schema.
+  # Charts before v40 use service.type. Newer charts and floating versions use service.spec.type.
   traefik_service_type_in_spec = try(tonumber(split(".", trimprefix(local.traefik_version, "v"))[0]) >= 40, true)
 
   kured_manifest_body                     = var.enable_kured ? data.http.kured_manifest[0].response_body : ""
