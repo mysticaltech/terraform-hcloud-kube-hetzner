@@ -26,20 +26,14 @@ spec:
   cordon: true
   %{~ if upgrade_window != null ~}
   window:
-    %{~ if length(try(upgrade_window.days, [])) > 0 ~}
     days:
-      %{~ for day in try(upgrade_window.days, []) ~}
+      %{~ for day in length(upgrade_window.days) > 0 ? upgrade_window.days : ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] ~}
       - ${jsonencode(day)}
       %{~ endfor ~}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.startTime, ""), "") != "" ~}
-    startTime: ${jsonencode(coalesce(try(upgrade_window.startTime, ""), ""))}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.endTime, ""), "") != "" ~}
-    endTime: ${jsonencode(coalesce(try(upgrade_window.endTime, ""), ""))}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.timeZone, ""), "") != "" ~}
-    timeZone: ${jsonencode(coalesce(try(upgrade_window.timeZone, ""), ""))}
+    startTime: ${jsonencode(coalesce(upgrade_window.startTime, "00:00"))}
+    endTime: ${jsonencode(coalesce(upgrade_window.endTime, "23:59:59"))}
+    %{~ if upgrade_window.timeZone != "" ~}
+    timeZone: ${jsonencode(upgrade_window.timeZone)}
     %{~ endif ~}
   %{~ endif ~}
   upgrade:
@@ -84,20 +78,14 @@ spec:
   %{ if !drain }cordon: true%{ endif }
   %{~ if upgrade_window != null ~}
   window:
-    %{~ if length(try(upgrade_window.days, [])) > 0 ~}
     days:
-      %{~ for day in try(upgrade_window.days, []) ~}
+      %{~ for day in length(upgrade_window.days) > 0 ? upgrade_window.days : ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] ~}
       - ${jsonencode(day)}
       %{~ endfor ~}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.startTime, ""), "") != "" ~}
-    startTime: ${jsonencode(coalesce(try(upgrade_window.startTime, ""), ""))}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.endTime, ""), "") != "" ~}
-    endTime: ${jsonencode(coalesce(try(upgrade_window.endTime, ""), ""))}
-    %{~ endif ~}
-    %{~ if coalesce(try(upgrade_window.timeZone, ""), "") != "" ~}
-    timeZone: ${jsonencode(coalesce(try(upgrade_window.timeZone, ""), ""))}
+    startTime: ${jsonencode(coalesce(upgrade_window.startTime, "00:00"))}
+    endTime: ${jsonencode(coalesce(upgrade_window.endTime, "23:59:59"))}
+    %{~ if upgrade_window.timeZone != "" ~}
+    timeZone: ${jsonencode(upgrade_window.timeZone)}
     %{~ endif ~}
   %{~ endif ~}
   upgrade:

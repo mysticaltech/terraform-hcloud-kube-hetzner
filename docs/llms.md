@@ -3451,7 +3451,7 @@ These variables are part of the current v3 module contract and should be conside
 * **`system_upgrade_schedule_window` (Object, Optional):**
   * **Default:** `null`.
   * **Purpose:** Restricts system-upgrade-controller job creation to a defined weekly time window.
-  * **Usage:** Set `days`, `start`, `end`, and optional `time_zone` to constrain automated Kubernetes upgrades.
+  * **Usage:** Set at least one of `days`, `startTime`, and `endTime`, plus an optional `timeZone` (default UTC). Omitted `days` means every day, and an omitted `startTime` or `endTime` means the start or end of the day.
 
 * **`address_for_connectivity_test` (String, Optional):**
   * **Default:** `"8.8.8.8"`.
