@@ -188,9 +188,12 @@ uv run scripts/tests/test_ssh_connection_routing.py --cli terraform
 uv run scripts/tests/test_ssh_endpoint_state.py --cli terraform
 uv run scripts/tests/test_autoscaler_snapshots.py --cli terraform
 uv run scripts/tests/test_traefik_service_type.py --cli terraform
-packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
+packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-leap-immutable-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
 packer validate -syntax-only packer-template/hcloud-leapmicro-snapshots.pkr.hcl
+packer validate -syntax-only packer-template/hcloud-leap-immutable-snapshots.pkr.hcl
 packer validate -syntax-only packer-template/hcloud-microos-snapshots.pkr.hcl
+scripts/tests/test_leap_immutable_verifier.sh
+scripts/tests/test_leap_immutable_transactional_cleanup.sh
 shellcheck --severity=warning packer-template/scripts/*.sh scripts/*.sh scripts/tests/*.sh
 python3 scripts/sync_docs_site.py --check
 scripts/tests/test_generated_site_contract.sh

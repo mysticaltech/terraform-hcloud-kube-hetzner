@@ -1,7 +1,7 @@
 # kube-hetzner Packer security bundle, relative to packer-template/.
 # Keep this list exact: scripts/install-packer-security-bundle.sh rejects
 # missing, duplicate, or additional entries.
-937db8c6bd7bd62ea2a14ebc9c9862519592ec98f8ff5c1b42b5013c1d576c6c  hcloud-leap-immutable-snapshots.pkr.hcl
+cdb535a7977b77039df2f11c15bf17cefc6d46f42488879f5cb221e0c7bab2cf  hcloud-leap-immutable-snapshots.pkr.hcl
 286ed3ab4c7a17436c21e09aa9e860c9dbf4b5fb49aa0afbcc02a999d38b9614  hcloud-leapmicro-snapshots.pkr.hcl
 ff0816f2ace84ec8f3a5a4e9b04c254e7fd3215b4f3cab0e2c0a7168e178e6b6  hcloud-microos-snapshots.pkr.hcl
 b5745739ebfb95b25b8e810f9bcb847fe750ccda598bd85f02f0e974599a6d7e  keys/opensuse-project-signing-key.asc

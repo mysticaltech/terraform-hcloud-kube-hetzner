@@ -186,7 +186,7 @@ KH_SOURCE_DIRECTORY="$repo_root" folder_name=generated \
   "$repo_root/scripts/create.sh"
 cd "$build_root/generated/packer"
 ./scripts/install-verified-packer-plugin-hcloud.sh
-for template in hcloud-leapmicro-snapshots.pkr.hcl hcloud-microos-snapshots.pkr.hcl; do
+for template in hcloud-leapmicro-snapshots.pkr.hcl hcloud-leap-immutable-snapshots.pkr.hcl hcloud-microos-snapshots.pkr.hcl; do
   packer init "$template"
   for distro in k3s rke2; do
     packer build -var "selinux_package_to_install=${distro}" "$template"

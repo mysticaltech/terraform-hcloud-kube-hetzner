@@ -3900,6 +3900,8 @@ def assert_leap_immutable_contract(scratch: TerraformScratch) -> None:
                 "/usr/local/bin/apply-k8s-selinux-policy.sh",
                 "/etc/systemd/system/k8s-selinux-policy.service",
                 "systemctl start k8s-selinux-policy.service",
+                "systemctl disable --now firewalld.service",
+                "systemctl mask firewalld.service",
             ):
                 if required not in doc:
                     fail(label, f"{doc_name} for leap-immutable missing {required!r}")
@@ -4001,7 +4003,7 @@ def assert_longhorn_v2_data_engine_contract(scratch: TerraformScratch) -> None:
 
         # 3. Validate bash syntax + mocked execution of longhorn_v2_disk_register_script.
         register_script = extract_heredoc("longhorn_v2_disk_register_script").replace("$${KCTL[@]}", "${KCTL[@]}")
-        register_script = register_script.replace("$${rc:-0}", "${rc:-0}")
+        register_script = register_script.replace("$${KH_LONGHORN_V2_LOCK_FILE:-/run/kube-hetzner-longhorn-v2-disk.lock}", "${KH_LONGHORN_V2_LOCK_FILE:-/run/kube-hetzner-longhorn-v2-disk.lock}")
         syntax = subprocess.run(["bash", "-n"], input=register_script, text=True, capture_output=True)
         if syntax.returncode != 0:
             fail(label, f"bash -n failed on longhorn_v2_disk_register_script: {syntax.stderr}")
@@ -4009,7 +4011,10 @@ def assert_longhorn_v2_data_engine_contract(scratch: TerraformScratch) -> None:
         fake_bin = root / "bin"
         fake_bin.mkdir()
         (fake_bin / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        (fake_bin / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fake_bin / "flock").write_text(
+            "#!/bin/sh\nif [ \"${KH_FAIL_FLOCK:-0}\" = \"1\" ]; then exit 1; fi\nexit 0\n",
+            encoding="utf-8",
+        )
         (fake_bin / "kubectl").write_text(
             """#!/usr/bin/env bash
 set -euo pipefail
@@ -4021,10 +4026,14 @@ n=$((n + 1))
 echo "$n" > "$state"
 case "$*" in
   *" get nodes.longhorn.io "*" -o jsonpath="*".spec.disks['"*)
-    echo ""
+    if [ "$mode" = "same-name" ]; then
+      echo "/dev/disk/by-id/scsi-0HC_Volume_42"
+    else
+      echo ""
+    fi
     ;;
   *" get nodes.longhorn.io "*" -o jsonpath="*"{range .spec.disks.*}"*)
-    if [ "$mode" = "custom" ]; then
+    if [ "$mode" = "custom" ] || [ "$mode" = "same-name" ]; then
       echo "/dev/disk/by-id/scsi-0HC_Volume_42"
     fi
     ;;
@@ -4041,6 +4050,10 @@ case "$*" in
     echo "node-ok"
     ;;
   *" patch nodes.longhorn.io "*)
+    if [ "$mode" = "happy" ] && [ "$n" -eq 5 ]; then
+      echo 'Error from server (Forbidden): admission webhook "validator.longhorn.io" denied the request: spec and status of disks on node agent-0 are being syncing and please retry later.' >&2
+      exit 1
+    fi
     echo "patched"
     ;;
   *)
@@ -4054,8 +4067,11 @@ esac
         for path in fake_bin.iterdir():
             path.chmod(0o755)
 
-        sim_script = register_script.replace("/var/lock/kube-hetzner-longhorn-v2-disk.lock", str(root / "disk.lock"))
-        base_env = os.environ.copy() | {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
+        sim_script = register_script
+        base_env = os.environ.copy() | {
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+            "KH_LONGHORN_V2_LOCK_FILE": str(root / "disk.lock"),
+        }
 
         # 3a. Happy path: retries get node, applies block/auto patch, verifies Ready+Schedulable.
         happy_log = root / "happy.log"
@@ -4080,7 +4096,28 @@ esac
         if '"diskType":"block","diskDriver":"auto","path":"/dev/disk/by-id/scsi-0HC_Volume_42"' not in happy_calls:
             fail(label, f"happy disk registration missed expected merge patch: {happy_calls!r}")
 
-        # 3b. Custom existing disk path must skip duplicate patch.
+        # 3b. Existing managed disk with same name/path must preserve operator-tuned settings (no overwrite patch) and still check Ready+Schedulable.
+        same_log = root / "same.log"
+        res = subprocess.run(
+            ["bash", "-c", sim_script],
+            env=base_env | {
+                "KH_MODE": "same-name",
+                "KH_LOG": str(same_log),
+                "KH_STATE": str(root / "same.state"),
+                "NODE_NAME": "agent-0",
+                "DISK_NAME": "kh-v2-42",
+                "DISK_PATH": "/dev/disk/by-id/scsi-0HC_Volume_42",
+                "LONGHORN_NS": "longhorn-system",
+                "KUBECTL": "kubectl",
+            },
+            text=True,
+            capture_output=True,
+        )
+        same_calls = same_log.read_text(encoding="utf-8")
+        if res.returncode != 0 or " patch nodes.longhorn.io " in same_calls or "Ready" not in same_calls:
+            fail(label, f"same-name idempotency check failed: rc={res.returncode}, calls={same_calls!r}")
+
+        # 3c. Custom existing disk path must skip duplicate patch.
         custom_log = root / "custom.log"
         res = subprocess.run(
             ["bash", "-c", sim_script],
@@ -4099,6 +4136,27 @@ esac
         )
         if res.returncode != 0 or " patch nodes.longhorn.io " in custom_log.read_text(encoding="utf-8"):
             fail(label, f"existing custom disk path was not skipped cleanly: rc={res.returncode}")
+
+        # 3d. flock timeout must fail closed without patching.
+        flock_log = root / "flock.log"
+        res = subprocess.run(
+            ["bash", "-c", sim_script],
+            env=base_env | {
+                "KH_MODE": "happy",
+                "KH_FAIL_FLOCK": "1",
+                "KH_LOG": str(flock_log),
+                "KH_STATE": str(root / "flock.state"),
+                "NODE_NAME": "agent-0",
+                "DISK_NAME": "kh-v2-42",
+                "DISK_PATH": "/dev/disk/by-id/scsi-0HC_Volume_42",
+                "LONGHORN_NS": "longhorn-system",
+                "KUBECTL": "kubectl",
+            },
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode == 0 or " patch nodes.longhorn.io " in flock_log.read_text(encoding="utf-8"):
+            fail(label, f"flock failure did not fail closed: rc={res.returncode}")
 
         # 3c. Reject unsafe disk names or non-/dev/ paths fail-closed.
         for bad_name, bad_path in (("BAD_NAME", "/dev/sdb"), ("kh-v2-1", "/tmp/evil")):

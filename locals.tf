@@ -1942,7 +1942,7 @@ EOT
       path        = "/etc/modules-load.d/99-longhorn-v2.conf"
       owner       = "root:root"
       permissions = "0644"
-      content     = "nvme_tcp\nuio_pci_generic\nvfio_pci\n"
+      content     = "nvme_tcp\n"
     },
     {
       path        = "/etc/sysctl.d/99-longhorn-v2-hugepages.conf"
@@ -1956,10 +1956,14 @@ EOT
     <<-EOT
       bash -euo pipefail -c '
         for mod in uio_pci_generic vfio_pci; do
-          modprobe "$mod" 2>/dev/null || echo "WARN: optional Longhorn V2 kernel module $mod not loaded" >&2
+          if modprobe "$mod" 2>/dev/null; then
+            grep -Fxq "$mod" /etc/modules-load.d/99-longhorn-v2.conf || printf "%s\n" "$mod" >> /etc/modules-load.d/99-longhorn-v2.conf
+          else
+            echo "WARN: optional Longhorn V2 kernel module $mod not loaded" >&2
+          fi
         done
         modprobe nvme_tcp || { echo "ERROR: required kernel module nvme_tcp failed to load for Longhorn V2" >&2; exit 1; }
-        sysctl --system
+        sysctl -p /etc/sysctl.d/99-longhorn-v2-hugepages.conf
         actual_hp="$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)"
         if [ "$actual_hp" -lt "${var.longhorn_v2_hugepages_2mi}" ]; then
           echo "ERROR: requested ${var.longhorn_v2_hugepages_2mi} 2MiB hugepages for Longhorn V2, got $actual_hp" >&2
@@ -2043,42 +2047,73 @@ EOT
       exit 1
     fi
 
-    managed_disk_applied=false
-    (
-      flock -w 120 9
-      existing_same_name="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.spec.disks['$DISK_NAME'].path}" 2>/dev/null || true)"
-      all_paths="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath='{range .spec.disks.*}{.path}{"\n"}{end}' 2>/dev/null || true)"
-      if [ -z "$existing_same_name" ] && printf '%s\n' "$all_paths" | grep -Fxq "$DISK_PATH"; then
-        echo "Longhorn V2 block device '$DISK_PATH' is already registered under another disk name on '$NODE_NAME'; skipping duplicate patch."
-        exit 10
-      fi
-      patch_payload="$(printf '{"spec":{"disks":{"%s":{"diskType":"block","diskDriver":"auto","path":"%s","allowScheduling":true,"evictionRequested":false,"storageReserved":0,"tags":[]}}}}' "$DISK_NAME" "$DISK_PATH")"
-      "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p "$patch_payload"
-    ) 9>/var/lock/kube-hetzner-longhorn-v2-disk.lock || rc=$?
-    rc="$${rc:-0}"
-    if [ "$rc" -eq 10 ]; then
-      exit 0
-    elif [ "$rc" -ne 0 ]; then
-      exit "$rc"
-    fi
-    managed_disk_applied=true
-
-    if [ "$managed_disk_applied" = "true" ]; then
-      echo "Waiting for Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' to become Ready and Schedulable..."
-      for _ in $(seq 1 36); do
-        ready="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Ready\")].status}" 2>/dev/null || true)"
-        sched="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Schedulable\")].status}" 2>/dev/null || true)"
-        if [ "$ready" = "True" ] && [ "$sched" = "True" ]; then
-          echo "Longhorn V2 block disk '$DISK_NAME' on '$NODE_NAME' is Ready and Schedulable."
-          exit 0
-        fi
-        sleep 5
-      done
-      echo "ERROR: Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' did not become Ready and Schedulable within 180s" >&2
-      "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o yaml >&2 || true
-      "$${KCTL[@]}" -n "$LONGHORN_NS" get pods -l app=longhorn-instance-manager -o wide >&2 || true
+    LOCK_FILE="$${KH_LONGHORN_V2_LOCK_FILE:-/run/kube-hetzner-longhorn-v2-disk.lock}"
+    exec 9>"$LOCK_FILE"
+    if ! flock -w 120 9; then
+      echo "ERROR: timed out waiting for Longhorn V2 disk registration lock ($LOCK_FILE)" >&2
+      exec 9>&-
       exit 1
     fi
+
+    skip_custom_owner=false
+    existing_same_name="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.spec.disks['$DISK_NAME'].path}" 9>&- 2>/dev/null || true)"
+    all_paths="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath='{range .spec.disks.*}{.path}{"\n"}{end}' 9>&- 2>/dev/null || true)"
+    if [ "$existing_same_name" = "$DISK_PATH" ]; then
+      echo "Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) already registered on '$NODE_NAME'; preserving existing disk settings."
+    elif [ -z "$existing_same_name" ] && printf '%s\n' "$all_paths" | grep -Fxq "$DISK_PATH"; then
+      echo "Longhorn V2 block device '$DISK_PATH' is already registered under another disk name on '$NODE_NAME'; skipping duplicate patch."
+      skip_custom_owner=true
+    else
+      patch_payload="$(printf '{"spec":{"disks":{"%s":{"diskType":"block","diskDriver":"auto","path":"%s","allowScheduling":true,"evictionRequested":false,"storageReserved":0,"tags":[]}}}}' "$DISK_NAME" "$DISK_PATH")"
+      patched=false
+      for _ in $(seq 1 36); do
+        patch_err=""
+        if patch_err="$("$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p "$patch_payload" 9>&- 2>&1)"; then
+          patched=true
+          break
+        fi
+        case "$patch_err" in
+          *"being syncing"*|*"retry later"*|*"connection refused"*|*"no endpoints available"*|*"ServiceUnavailable"*|*"InternalError"*|*"timed out"*)
+            echo "Transient Longhorn webhook/sync response while registering '$DISK_NAME' on '$NODE_NAME'; retrying in 5s: $patch_err" >&2
+            sleep 5
+            ;;
+          *)
+            echo "ERROR: permanent failure registering Longhorn V2 disk '$DISK_NAME' on '$NODE_NAME': $patch_err" >&2
+            flock -u 9 || true
+            exec 9>&-
+            exit 1
+            ;;
+        esac
+      done
+      if [ "$patched" != "true" ]; then
+        echo "ERROR: timed out waiting for Longhorn admission webhook to accept disk '$DISK_NAME' on '$NODE_NAME'" >&2
+        flock -u 9 || true
+        exec 9>&-
+        exit 1
+      fi
+    fi
+
+    flock -u 9 || true
+    exec 9>&-
+
+    if [ "$skip_custom_owner" = "true" ]; then
+      exit 0
+    fi
+
+    echo "Waiting for Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' to become Ready and Schedulable..."
+    for _ in $(seq 1 36); do
+      ready="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Ready\")].status}" 2>/dev/null || true)"
+      sched="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Schedulable\")].status}" 2>/dev/null || true)"
+      if [ "$ready" = "True" ] && [ "$sched" = "True" ]; then
+        echo "Longhorn V2 block disk '$DISK_NAME' on '$NODE_NAME' is Ready and Schedulable."
+        exit 0
+      fi
+      sleep 5
+    done
+    echo "ERROR: Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' did not become Ready and Schedulable within 180s" >&2
+    "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o yaml >&2 || true
+    "$${KCTL[@]}" -n "$LONGHORN_NS" get pods -l app=longhorn-instance-manager -o wide >&2 || true
+    exit 1
   EOT
 
   default_autoscaler_os = length(local.existing_servers_info) == 0 ? "leapmicro" : (

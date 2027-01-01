@@ -272,7 +272,7 @@ locals {
   opensuse_leap_immutable_x86_image_path = "/root/Leap-${var.leap_immutable_version}-Immutable.x86_64-Base-qcow.qcow2"
   opensuse_leap_immutable_arm_image_path = "/root/Leap-${var.leap_immutable_version}-Immutable.aarch64-Base-qcow.qcow2"
 
-  needed_packages = join(" ", concat(["restorecond", "policycoreutils", "policycoreutils-python-utils", "selinux-policy", "checkpolicy", "audit", "open-iscsi", "nfs-client", "xfsprogs", "cryptsetup", "lvm2", "git", "cifs-utils", "bash-completion", "udica", "qemu-guest-agent"], var.packages_to_install))
+  needed_packages = join(" ", concat(["restorecond", "policycoreutils", "policycoreutils-python-utils", "selinux-policy", "checkpolicy", "audit", "open-iscsi", "nfs-client", "xfsprogs", "cryptsetup", "lvm2", "git", "cifs-utils", "bash-completion", "udica", "qemu-guest-agent", "iputils", "tar", "which", "conntrack-tools", "socat", "nvme-cli"], var.packages_to_install))
 
   sysctl_config_content = var.sysctl_config_file != "" ? base64encode(file(var.sysctl_config_file)) : ""
   sysctl_commands       = local.sysctl_config_content != "" ? "echo '${local.sysctl_config_content}' | base64 -d > /etc/sysctl.d/99-custom.conf" : ""
@@ -423,6 +423,14 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 UNIT
     systemctl enable unlock-root-ssh.service
+
+    # Leap 16.1 Immutable enables firewalld by default, blocking private-network
+    # Kubernetes API (6443), kubelet, CNI, and Longhorn ports. Hetzner Cloud
+    # Firewall handles host ingress filtering, matching Leap Micro / MicroOS.
+    if systemctl list-unit-files --no-legend firewalld.service 2>/dev/null | grep -q '^firewalld\.service'; then
+      systemctl disable firewalld.service || true
+      systemctl mask firewalld.service || true
+    fi
 
     ${local.sysctl_commands}
 EOF

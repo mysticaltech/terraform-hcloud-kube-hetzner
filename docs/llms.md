@@ -1177,6 +1177,7 @@ The example shows three control plane nodepools, each with one node, in differen
     * Pre-loads `nvme_tcp` (fail-closed) and configures `vm.nr_hugepages` via cloud-init before `kubelet` starts on V2-enabled nodes, emits Longhorn `DataEngineSpecific` Helm settings (`v1DataEngine`, `v2DataEngine`, `dataEngineHugepageEnabled`, `dataEngineMemorySize`, `dataEngineInterruptModeEnabled`, `dataEngineCPUMask`), and creates a `longhorn-v2` `StorageClass`.
     * Requires at least one V2-enabled node or active autoscaler pool (`disable_longhorn_v2 = false`), and every V2-enabled node must have at least 2 vCPUs and RAM `>= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB`.
     * **Disk registration:** In `"v2"` mode, static agent `longhorn_volume_size` Hetzner Volumes are left raw/unformatted and registered automatically as V2 block disks (`diskType: block`, `diskDriver: auto`). In `"both"` mode, `longhorn_volume_size` remains V1-formatted and raw `attached_volumes` (`format = false`, `mount_path` omitted) with `labels = { "kube-hetzner/longhorn-v2-disk" = "true" }` are automatically registered as V2 block disks.
+    * **Existing V1 cluster migration warning:** Do not switch an existing V1 cluster that uses `longhorn_volume_size` directly from `"v1"` to `"v2"` (`hcloud_volume.format` change forces volume destruction/recreation). Use `"both"` with raw `attached_volumes` or new V2 nodepools first, and note that existing static servers ignore `user_data` changes so they must be rolled/replaced (or configured with `nvme_tcp` + `vm.nr_hugepages` and rebooted) before running V2 replicas.
 
 * **`longhorn_v2_hugepages_2mi` (Number, Optional):**
   * **Default:** `1024` (`1024 * 2 MiB = 2048 MiB`, Longhorn's documented SPDK minimum).
@@ -2720,7 +2721,7 @@ Locked and loaded! Let's continue the detailed exploration.
   * **Fetching IDs:** `hcloud image list --selector 'microos-snapshot=yes'`
 * **OS selection (`os`) on nodepools (Optional):**
   * **Valid values:** `leapmicro`, `leap-immutable`, or `microos`.
-  * **Where:** `control_plane_nodepools[].os`, `agent_nodepools[].os`, `agent_nodepools[].nodes[*].os`, and `autoscaler_nodepools[].os`.
+  * **Where:** `control_plane_nodepools[].os`, `control_plane_nodepools[].nodes[*].os`, `agent_nodepools[].os`, `agent_nodepools[].nodes[*].os`, and `autoscaler_nodepools[].os`.
   * **Defaulting:** Existing nodepools keep their current OS on upgrade (MicroOS by default when unknown). New nodepools default to Leap Micro.
 * **Per-nodepool snapshot override (`os_snapshot_id`) (Optional):**
   * **Type:** `string`, default `null`.

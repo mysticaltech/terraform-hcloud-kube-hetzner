@@ -690,12 +690,14 @@ resource "terraform_data" "configure_longhorn_v2_disk" {
   provisioner "remote-exec" {
     inline = [
       join("\n", [
-        "NODE_NAME='${replace(each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name, "'", "'\\''")}'",
-        "DISK_NAME='kh-v2-${replace(tostring(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)), "'", "'\\''")}'",
-        "DISK_PATH='${replace(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device), "'", "'\\''")}'",
-        "LONGHORN_NS='${replace(var.longhorn_namespace, "'", "'\\''")}'",
-        "KUBECTL='${replace(local.kubectl_cli, "'", "'\\''")}'",
+        "export NODE_NAME='${replace(each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name, "'", "'\\''")}'",
+        "export DISK_NAME='kh-v2-${replace(tostring(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)), "'", "'\\''")}'",
+        "export DISK_PATH='${replace(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device), "'", "'\\''")}'",
+        "export LONGHORN_NS='${replace(var.longhorn_namespace, "'", "'\\''")}'",
+        "export KUBECTL='${replace(local.kubectl_cli, "'", "'\\''")}'",
+        "bash -euo pipefail <<'KH_LONGHORN_V2_DISK'",
         local.longhorn_v2_disk_register_script,
+        "KH_LONGHORN_V2_DISK",
       ])
     ]
   }

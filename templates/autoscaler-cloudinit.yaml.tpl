@@ -125,6 +125,11 @@ ${cloudinit_runcmd_common}
 - systemctl enable k8s-selinux-policy.service
 - systemctl start k8s-selinux-policy.service
 %{ endif ~}
+%{ if os == "leap-immutable" ~}
+# Ensure host firewalld stays disabled on Leap 16.1 Immutable (Hetzner Cloud Firewall owns ingress filtering)
+- systemctl disable --now firewalld.service 2>/dev/null || true
+- systemctl mask firewalld.service 2>/dev/null || true
+%{ endif ~}
 
 # Configure default routes based on enabled public address families.
 - |
