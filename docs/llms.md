@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.5.0"
+  # version = "3.6.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.5.0"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.6.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.5.0"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.6.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -481,6 +481,9 @@ The subsequent sections on `control_plane_nodepools` and `agent_nodepools` are e
     * **`delete_protection` (Boolean, Optional):**
       * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
       * If `true`, enables Hetzner API delete and rebuild protection on static control-plane servers. Disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
+    * **`disable_longhorn_v2` (Boolean, Optional):**
+      * Default: `null` at the pool and `nodes.<key>` level, which resolves to `!allow_scheduling_on_control_plane` (control planes skip V2 hugepages/`nvme_tcp` setup unless scheduling on control planes is enabled or `disable_longhorn_v2 = false` is set explicitly).
+      * When `true` under `longhorn_data_engine = "v2" | "both"`, skips V2 hugepages/`nvme_tcp` cloud-init setup and adds `node.longhorn.io/disable-v2-data-engine=true` to the node.
     * **`attached_volumes` (List of Objects, Optional, supported on both `control_plane_nodepools` and `agent_nodepools`, plus `nodes.<key>.attached_volumes`):**
       * Default: `[]`.
       * Attaches additional Hetzner Cloud Volumes per node (`size` between `10` and `10240` GB; optional `name`, `labels`, `delete_protection`, `automount = true`, `filesystem = "ext4"` or `"xfs"`, `format = true`, and `mount_path`).
@@ -608,6 +611,8 @@ The example shows three control plane nodepools, each with one node, in differen
       * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
       * If `true`, enables Hetzner API delete and rebuild protection on every matching static server. Current tested hcloud provider behavior rejects deletion while it remains enabled, so disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
       * This is a provider/API safety control, not a backup, Terraform `prevent_destroy`, durable storage, or a guarantee that a full-stack destroy is atomic. Protect persistent data independently.
+    * **`disable_longhorn_v2` (Boolean, Optional, pool-level default `false`, `nodes.<key>.disable_longhorn_v2` default `null`):**
+      * Set `true` on non-storage agent pools or individual nodes when `longhorn_data_engine = "v2" | "both"` so they skip hugepages/`nvme_tcp` setup, avoid the V2 RAM/CPU precondition, and receive `node.longhorn.io/disable-v2-data-engine=true`.
     * **`longhorn_volume_size` (Number, Optional, specific to agent nodepools if Longhorn is enabled):**
       * If `enable_longhorn = true` (a global module setting), this attribute can be added to an agent nodepool definition.
       * **Purpose:** Instructs the module to create a Hetzner Cloud Volume of the specified size (in GB, e.g., `20` for 20GB) for *each node* in this pool. Longhorn will then be configured to use these dedicated Hetzner Volumes for its storage replicas instead of using the node's local disk.
@@ -899,6 +904,9 @@ The example shows three control plane nodepools, each with one node, in differen
       * Configures zRAM (compressed RAM block device used for swap) on autoscaled nodes.
       * Uses zstd compression algorithm for optimal performance.
       * When set, nodes will automatically receive the `node.kubernetes.io/server-swap=enabled` label.
+    * **`disable_longhorn_v2` (Boolean, Optional):**
+      * Default: `false`.
+      * Set `true` on non-storage autoscaler pools when `longhorn_data_engine = "v2" | "both"` to skip hugepages/`nvme_tcp` cloud-init setup, bypass the V2 RAM/CPU precondition, and label scaled nodes `node.longhorn.io/disable-v2-data-engine=true`.
     * **`extra_write_files` (List, Optional):**
       * Default: `[]`.
       * Additional cloud-init `write_files` entries rendered into the autoscaler nodepool's cloud-init configuration (matching `control_plane_nodepools` and `agent_nodepools`). Empty lists render zero extra bytes against the 32 KiB `user_data` cap.
@@ -1160,6 +1168,29 @@ The example shows three control plane nodepools, each with one node, in differen
     * `3` replicas: Tolerates failure of 2 nodes (or the storage on them) hosting replicas for a given volume, provided the replicas are on distinct nodes. Requires at least 3 agent nodes with Longhorn-enabled storage.
     * `1` replica: No data redundancy. If the node hosting the replica fails, the data is lost (unless restored from a backup). Suitable for development, testing, or data that can be easily regenerated. Requires at least 1 agent node.
     * **Cost/Performance:** More replicas mean more disk space used and potentially more network traffic for replication, but higher availability.
+
+* **`longhorn_data_engine` (String, Optional):**
+  * **Default:** `"v1"`.
+  * **Valid values:** `"v1"` (classic filesystem engine), `"v2"` (SPDK userspace block data engine), or `"both"` (run V1 and V2 side by side).
+  * **Behavior when `"v2"` or `"both"`:**
+    * Requires `enable_longhorn = true` and `longhorn_version >= v1.12.2` (defaults to `"v1.12.2"` when `longhorn_version` is unset; `"v1"` keeps the `"v1.12.0"` default). Note: Longhorn chart `>= v1.13.0` requires Kubernetes `>= v1.34`.
+    * Pre-loads `nvme_tcp` (fail-closed) and configures `vm.nr_hugepages` via cloud-init before `kubelet` starts on V2-enabled nodes, emits Longhorn `DataEngineSpecific` Helm settings (`v1DataEngine`, `v2DataEngine`, `dataEngineHugepageEnabled`, `dataEngineMemorySize`, `dataEngineInterruptModeEnabled`, `dataEngineCPUMask`), and creates a `longhorn-v2` `StorageClass`.
+    * Requires at least one V2-enabled node or active autoscaler pool (`disable_longhorn_v2 = false`), and every V2-enabled node must have at least 2 vCPUs and RAM `>= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB`.
+    * **Disk registration:** In `"v2"` mode, static agent `longhorn_volume_size` Hetzner Volumes are left raw/unformatted and registered automatically as V2 block disks (`diskType: block`, `diskDriver: auto`). In `"both"` mode, `longhorn_volume_size` remains V1-formatted and raw `attached_volumes` (`format = false`, `mount_path` omitted) with `labels = { "kube-hetzner/longhorn-v2-disk" = "true" }` are automatically registered as V2 block disks.
+
+* **`longhorn_v2_hugepages_2mi` (Number, Optional):**
+  * **Default:** `1024` (`1024 * 2 MiB = 2048 MiB`, Longhorn's documented SPDK minimum).
+  * **Validation:** Integer between `1024` (2 GiB) and `65536` (128 GiB).
+  * **Purpose:** Number of 2 MiB hugepages reserved on V2-enabled nodes and reflected in `defaultSettings.dataEngineMemorySize`.
+
+* **`longhorn_v2_cpu_mask` (String, Optional):**
+  * **Default:** `"0x3"` (2 CPU cores).
+  * **Validation:** Non-zero hexadecimal bitmask (`^0x[0-9a-fA-F]+$`).
+  * **Purpose:** Hexadecimal CPU bitmask for Longhorn V2 SPDK reactor threads (`defaultSettings.dataEngineCPUMask`).
+
+* **`longhorn_v2_interrupt_mode` (Boolean, Optional):**
+  * **Default:** `true`.
+  * **Purpose:** Enables Longhorn V2 SPDK interrupt mode (`defaultSettings.dataEngineInterruptModeEnabled`) so SPDK avoids 100% idle CPU busy-polling on shared/virtualized vCPUs.
 
 ```terraform
   # When you enable Longhorn, you can go with the default settings and just modify the above two variables OR you can add a longhorn_values variable
@@ -2658,26 +2689,37 @@ Locked and loaded! Let's continue the detailed exploration.
   # leapmicro_x86_snapshot_id = "1234567"
   # leapmicro_arm_snapshot_id = "1234567"
 
+  # openSUSE Leap 16.1 Immutable snapshot IDs to be used when os = "leap-immutable" (opt-in successor to Leap Micro 6.2).
+  # Per default empty, the newest image matching kubernetes_distribution is used.
+  # hcloud image list --selector 'leap-immutable-snapshot=yes,kube-hetzner/k8s-distro=<k3s-or-rke2>'
+  # leap_immutable_x86_snapshot_id = "1234567"
+  # leap_immutable_arm_snapshot_id = "1234567"
+
   # MicroOS snapshot IDs to be used (legacy/upgrade). Per default empty, the newest image matching kubernetes_distribution is used, with unlabeled legacy images as fallback.
   # You can fetch matching ids with "hcloud image list --selector 'microos-snapshot=yes,kube-hetzner/k8s-distro=<k3s-or-rke2>'".
   # microos_x86_snapshot_id = "1234567"
   # microos_arm_snapshot_id = "1234567"
 ```
 
-* **Background:** This module supports two immutable openSUSE base OS options for nodes:
-  * **Leap Micro** (`leapmicro`, recommended for new nodepools): stable, transactional updates.
+* **Background:** This module supports three immutable openSUSE base OS options for nodes:
+  * **Leap Micro** (`leapmicro`, recommended default for new nodepools): stable, transactional updates.
+  * **Leap 16.1 Immutable** (`leap-immutable`, opt-in successor to Leap Micro 6.2): built with `packer-template/hcloud-leap-immutable-snapshots.pkr.hcl`.
   * **MicroOS** (`microos`, legacy/upgrade support): rolling, transactional updates.
-* **Snapshots:** The module expects snapshots in your Hetzner project labeled `leapmicro-snapshot=yes` and/or `microos-snapshot=yes` (typically created via the Packer templates). Current templates also label the baked policy variant as `kube-hetzner/k8s-distro=k3s|rke2`.
+* **Snapshots:** The module expects snapshots in your Hetzner project labeled `leapmicro-snapshot=yes`, `leap-immutable-snapshot=yes`, and/or `microos-snapshot=yes` (typically created via the Packer templates). Current templates also label the baked policy variant as `kube-hetzner/k8s-distro=k3s|rke2`.
 * **`leapmicro_x86_snapshot_id` / `leapmicro_arm_snapshot_id` (String, Optional):**
   * **Default:** Empty string (module uses the newest `leapmicro-snapshot=yes` image for that architecture and `kubernetes_distribution`).
   * **Purpose:** Pin the exact snapshot ID used for Leap Micro nodes (x86 for `cx*`, ARM for `cax*`).
   * **Fetching IDs:** `hcloud image list --selector 'leapmicro-snapshot=yes'`
+* **`leap_immutable_x86_snapshot_id` / `leap_immutable_arm_snapshot_id` (String, Optional):**
+  * **Default:** Empty string (module uses the newest `leap-immutable-snapshot=yes` image for that architecture and `kubernetes_distribution`).
+  * **Purpose:** Pin the exact snapshot ID used for openSUSE Leap 16.1 Immutable (`os = "leap-immutable"`) nodes.
+  * **Fetching IDs:** `hcloud image list --selector 'leap-immutable-snapshot=yes'`
 * **`microos_x86_snapshot_id` / `microos_arm_snapshot_id` (String, Optional):**
   * **Default:** Empty string (module prefers the newest available `microos-snapshot=yes` image for that architecture and `kubernetes_distribution`, then falls back to the newest older image without a distro label).
   * **Purpose:** Pin the exact snapshot ID used for MicroOS nodes (legacy/upgrade scenarios).
   * **Fetching IDs:** `hcloud image list --selector 'microos-snapshot=yes'`
 * **OS selection (`os`) on nodepools (Optional):**
-  * **Valid values:** `leapmicro` or `microos`.
+  * **Valid values:** `leapmicro`, `leap-immutable`, or `microos`.
   * **Where:** `control_plane_nodepools[].os`, `agent_nodepools[].os`, `agent_nodepools[].nodes[*].os`, and `autoscaler_nodepools[].os`.
   * **Defaulting:** Existing nodepools keep their current OS on upgrade (MicroOS by default when unknown). New nodepools default to Leap Micro.
 * **Per-nodepool snapshot override (`os_snapshot_id`) (Optional):**

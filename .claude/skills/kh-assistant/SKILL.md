@@ -116,13 +116,14 @@ grep 'variable "<name>"' variables.tf
 
 ### Current v3 Baseline
 
-Verify the live tag at startup; the checked-in release baseline is **v3.5.0**.
+Verify the live tag at startup; the checked-in release baseline is **v3.6.0**.
 
 | Fact | Current contract |
 |------|------------------|
 | Kubernetes distribution | k3s is the default; RKE2 is supported via `kubernetes_distribution = "rke2"` |
 | Kubernetes version policy | k3s defaults to the upstream `stable` channel; pin a version/channel when reproducibility or v2 minor preservation matters |
-| Node OS | Brand-new nodepools default to Leap Micro; existing MicroOS nodepools remain supported and are preserved on normal v2 upgrades |
+| Node OS | Brand-new nodepools default to Leap Micro (`leapmicro`); openSUSE Leap 16.1 Immutable (`os = "leap-immutable"`) is available as an opt-in successor to Leap Micro 6.2; existing MicroOS nodepools remain supported and are preserved on normal v2 upgrades |
+| Longhorn storage | Classic V1 (`longhorn_data_engine = "v1"`) is the default; opt-in Longhorn V2 SPDK (`longhorn_data_engine = "v2" \| "both"`) configures hugepages/`nvme_tcp` pre-kubelet, creates `longhorn-v2` StorageClass, and registers raw `longhorn_volume` / `kube-hetzner/longhorn-v2-disk = "true"` raw `attached_volumes` |
 | Addon versions | Unset addon version inputs use the reviewed deterministic module matrix; `latest` is an explicit opt-in to floating upstream behavior |
 
 ---
@@ -134,7 +135,7 @@ Verify the live tag at startup; the checked-in release baseline is **v3.5.0**.
 | Rule | Explanation |
 |------|-------------|
 | **At least 1 control plane** | `control_plane_nodepools` must have at least one entry with `count >= 1` |
-| **Supported OS only** | New nodes default to Leap Micro; MicroOS is legacy/upgrade support. Never suggest Ubuntu, Debian, or other generic OS images. |
+| **Supported OS only** | New nodes default to Leap Micro (`leapmicro`); openSUSE Leap 16.1 Immutable (`leap-immutable`) is an opt-in successor; MicroOS is legacy/upgrade support. Never suggest Ubuntu, Debian, or other generic OS images. |
 | **Network region coverage** | `network_region` must contain ALL node locations |
 | **Odd control plane counts for HA** | Use 1, 3, or 5 — never 2 or 4 (quorum requirement) |
 | **Autoscaler is separate** | `autoscaler_nodepools` is independent from `agent_nodepools` |
@@ -146,7 +147,7 @@ Verify the live tag at startup; the checked-in release baseline is **v3.5.0**.
 |---------|---------|
 | Empty control_plane_nodepools | At least one with count >= 1 |
 | 2 control planes for "HA" | Use 3 (odd number for quorum) |
-| Suggesting Ubuntu/Debian | Use Leap Micro by default; MicroOS only for legacy/explicit nodepools |
+| Suggesting Ubuntu/Debian | Use Leap Micro by default (`leap-immutable` for Leap 16.1 Immutable opt-in); MicroOS only for legacy/explicit nodepools |
 | Location not in network_region | network_region must cover all locations |
 | Confusing autoscaler with agents | Autoscaler pools are completely separate |
 | Using old version | Always check latest release first |

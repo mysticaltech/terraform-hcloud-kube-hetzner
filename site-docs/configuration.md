@@ -90,6 +90,10 @@
 - `longhorn_namespace`
 - `longhorn_fstype`
 - `longhorn_replica_count`
+- `longhorn_data_engine`
+- `longhorn_v2_hugepages_2mi`
+- `longhorn_v2_cpu_mask`
+- `longhorn_v2_interrupt_mode`
 - `enable_hetzner_csi`
 - `hetzner_ccm_version`
 - `enable_robot_ccm`
@@ -196,6 +200,8 @@
 - `export_values`
 - `leapmicro_x86_snapshot_id`
 - `leapmicro_arm_snapshot_id`
+- `leap_immutable_x86_snapshot_id`
+- `leap_immutable_arm_snapshot_id`
 - `microos_x86_snapshot_id`
 - `microos_arm_snapshot_id`
 - `enabled_architectures`

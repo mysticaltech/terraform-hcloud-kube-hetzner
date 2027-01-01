@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **Zero breaking changes / byte-identical default behavior**: Existing Leap Micro (`leapmicro`) and MicroOS (`microos`) clusters, as well as default Longhorn V1 (`longhorn_data_engine = "v1"`) clusters, retain 100% byte-identical defaults, cloud-init payloads, and Terraform plans with zero Hetzner server replacement ([issue #2316](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2316), [issue #2310](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2310)).
+- **Opt-in Longhorn V2 SPDK requirements**: Enabling `longhorn_data_engine = "v2"` or `"both"` requires `enable_longhorn = true`, `longhorn_version >= v1.12.2` (defaults to `v1.12.2` when unset; optional `v1.13.1` / any `>= v1.13.0` requires Kubernetes `>= v1.34`), at least one V2-enabled node or active autoscaler pool (`disable_longhorn_v2 = false`), and `>= 2` vCPUs plus `RAM >= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB` on every V2-enabled node ([issue #2310](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2310)).
+
+### 🚀 New Features
+
+- **Opt-in openSUSE Leap 16.1 Immutable OS support (`os = "leap-immutable"`)**: Added verified Packer template [`packer-template/hcloud-leap-immutable-snapshots.pkr.hcl`](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/packer-template/hcloud-leap-immutable-snapshots.pkr.hcl) and verifier `packer-template/scripts/verify-leap-immutable-image.sh` pinned to GPG-verified openSUSE Leap 16.1 Immutable `x86_64` / `aarch64` Base-qcow digests, along with `leap_immutable_x86_snapshot_id`, `leap_immutable_arm_snapshot_id`, count-gated `hcloud_image` lookups, autoscaler snapshot selection, and SELinux cloud-init parity while keeping `leapmicro` as the unchanged default ([issue #2316](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2316); thanks `@pschiffe`).
+- **Opt-in Longhorn V2 SPDK data engine & raw block disk registration**: Added `longhorn_data_engine` (`"v1"` | `"v2"` | `"both"`, default `"v1"`), `longhorn_v2_hugepages_2mi` (default `1024` = `2048 MiB`), `longhorn_v2_cpu_mask` (default `"0x3"`), `longhorn_v2_interrupt_mode` (default `true`), and per-nodepool/per-node `disable_longhorn_v2` overrides (control planes default to `!allow_scheduling_on_control_plane`). V2-enabled static and autoscaler nodes load `nvme_tcp` (fail-closed) and configure `vm.nr_hugepages` before `kubelet` starts, emit Longhorn `DataEngineSpecific` Helm settings and a `longhorn-v2` `StorageClass`, leave `longhorn_volume` raw in `"v2"` mode, and automatically register raw `longhorn_volume` and `kube-hetzner/longhorn-v2-disk = "true"` raw `attached_volumes` via `terraform_data.configure_longhorn_v2_disk` ([issue #2310](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2310); thanks `@clemlesne`).
+
+### 📚 Documentation
+
+- Documented openSUSE Leap 16.1 Immutable (`os = "leap-immutable"`, `leap_immutable_x86_snapshot_id`, `leap_immutable_arm_snapshot_id`) and opt-in Longhorn V2 SPDK (`longhorn_data_engine`, `longhorn_v2_hugepages_2mi`, `longhorn_v2_cpu_mask`, `longhorn_v2_interrupt_mode`, `disable_longhorn_v2`, and `kube-hetzner/longhorn-v2-disk = "true"` raw `attached_volumes`) across `kube.tf.example`, `docs/llms.md`, `docs/support-matrix.md`, `docs/operations.md`, and `.claude/skills/kh-assistant/SKILL.md`; updated release references to `v3.6.0` in `README.md`, `kube.tf.example`, `docs/llms.md`, `docs/v2-to-v3-migration.md`, and `.claude/skills/kh-assistant/SKILL.md`, and regenerated `docs/terraform.md` and `site-docs/`.
+
 ## [3.5.0] - 2027-01-01
 
 ### ⚠️ Upgrade Notes
