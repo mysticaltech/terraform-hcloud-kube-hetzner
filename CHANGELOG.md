@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.1] - 2027-01-01
+
 ### ⚠️ Upgrade Notes
 
 - **`system_upgrade_schedule_window` with `startTime`/`endTime` but no `days`**: System Upgrade Controller never opened that window, so no upgrades ran. They now run every day inside the window after the next apply, which replays `terraform_data.kustomization`/`rke2_kustomization` and `post_install_readiness`/`rke2_post_install_readiness` with zero HCloud infrastructure replacement. A cluster that has fallen behind goes straight to the configured channel or version, and Kubernetes upgrades must not skip minor versions, so check the running version before applying ([PR #2330](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/pull/2330)).
