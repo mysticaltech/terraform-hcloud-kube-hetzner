@@ -3492,18 +3492,59 @@ def assert_k3s_kube_proxy_and_haproxy_trust_contract() -> None:
             fail(label, f"kustomization missing dependency {dep}")
 
     cp_script = extract_heredoc("k3s_control_plane_kube_proxy_verify_script")
-    agent_script = extract_heredoc("k3s_agent_kube_proxy_reconcile_script")
+    agent_script = extract_heredoc("k3s_agent_kube_proxy_reconcile_script").replace("$$", "$")
     bash_syntax_check(f"{label} (cp verify)", cp_script)
     bash_syntax_check(f"{label} (agent reconcile)", agent_script)
     for fragment in (":10256", 'users:\\(\\(\\"k3s'):
         if fragment.replace('\\"', '"') not in cp_script or fragment.replace('\\"', '"') not in agent_script:
             fail(label, f"kube-proxy verify/reconcile script missing {fragment!r}")
-    if "systemctl restart k3s-agent" not in agent_script:
-        fail(label, "k3s_agent_kube_proxy_reconcile_script must restart k3s-agent when :10256 is still bound")
+    if 'restart k3s-agent' not in agent_script or 'CLEAN_STREAK' not in agent_script:
+        fail(label, "k3s_agent_kube_proxy_reconcile_script must restart k3s-agent and verify sustained :10256 release")
+
+    # Mocked execution tests for k3s_agent_kube_proxy_reconcile_script:
+    # (1) ss failure must fail closed, (2) active k3s holding :10256 restarts & settles cleanly.
+    with tempfile.TemporaryDirectory(prefix="kh-kp-sim-") as directory:
+        sim_dir = Path(directory)
+        bin_dir = sim_dir / "bin"
+        bin_dir.mkdir()
+        state_file = sim_dir / "restarted"
+        ss_mode_file = sim_dir / "ss_mode"
+        (bin_dir / "id").write_text("#!/bin/sh\necho 0\n", encoding="utf-8")
+        (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "systemctl").write_text(
+            f"#!/bin/sh\n"
+            f"if [ \"$1\" = \"is-active\" ]; then exit 0; fi\n"
+            f"if [ \"$1\" = \"restart\" ]; then echo 1 > {state_file}; exit 0; fi\n"
+            f"exit 0\n",
+            encoding="utf-8",
+        )
+        (bin_dir / "ss").write_text(
+            f"#!/bin/sh\n"
+            f"mode=$(cat {ss_mode_file})\n"
+            f"if [ \"$mode\" = \"error\" ]; then echo 'netlink error' >&2; exit 2; fi\n"
+            f"if [ \"$mode\" = \"held\" ] && [ ! -f {state_file} ]; then\n"
+            f"  echo 'LISTEN 0 4096 0.0.0.0:10256 0.0.0.0:* users:((\"k3s-agent\",pid=123,fd=9))'\n"
+            f"fi\n"
+            f"exit 0\n",
+            encoding="utf-8",
+        )
+        for tool in ("id", "sleep", "systemctl", "ss"):
+            (bin_dir / tool).chmod(0o755)
+        sim_env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        ss_mode_file.write_text("error", encoding="utf-8")
+        res = subprocess.run(["sh", "-c", agent_script], env=sim_env, text=True, capture_output=True)
+        if res.returncode == 0:
+            fail(label, "k3s_agent_kube_proxy_reconcile_script failed open when ss returned non-zero")
+
+        ss_mode_file.write_text("held", encoding="utf-8")
+        res = subprocess.run(["sh", "-c", agent_script], env=sim_env, text=True, capture_output=True)
+        if res.returncode != 0 or not state_file.exists():
+            fail(label, f"k3s_agent_kube_proxy_reconcile_script failed to restart & release :10256: {res.stdout}{res.stderr}")
 
     print_pass(
         label,
-        "CP verify -> agent/robot reconcile -> kustomization ordering, :10256 guards, and haproxy_trust_node_public_ips verified",
+        "CP verify -> agent/robot reconcile -> kustomization ordering, fail-closed :10256 settle check, and haproxy_trust_node_public_ips verified",
     )
 
 
@@ -3519,8 +3560,9 @@ def assert_nat_router_staged_migration_contract() -> None:
     if "retain_node_public_ips = optional(bool, false)" not in vars_src:
         fail(label, "variables.tf nat_router missing retain_node_public_ips = optional(bool, false)")
     for fragment in (
-        "nat_router_retain_node_public_ips=var.nat_router!=null&&try(var.nat_router.retain_node_public_ips,false)",
+        "nat_router_retain_node_public_ips=var.nat_router!=null&&coalesce(try(var.nat_router.retain_node_public_ips,null),false)",
         "nat_router_force_private_nodes=local.use_nat_router&&!local.nat_router_retain_node_public_ips",
+        "ssh_prefer_private_network_control_plane=var.ssh_use_private_network||local.nat_router_retain_node_public_ips",
     ):
         if fragment not in locals_norm:
             fail(label, f"locals.tf missing {fragment!r}")
@@ -3538,13 +3580,83 @@ def assert_nat_router_staged_migration_contract() -> None:
 
     route_script = extract_heredoc("nat_router_node_route_reconcile_script").replace("$$", "$")
     bash_syntax_check(label, route_script)
-    for fragment in ("METRIC=30000", "0.0.0.0/0", "ipv4.never-default yes", "ping -c 1"):
+    for fragment in ("METRIC=30000", "normalize_nm_routes", "ipv4.never-default yes", "ping -c 1"):
         if fragment not in route_script:
             fail(label, f"nat_router_node_route_reconcile_script missing {fragment!r}")
 
+    # Mocked execution test across BOTH NetworkManager route output formats:
+    # (1) structured `{ ip = ..., nh = ..., mt = ... }` (Leap Micro / MicroOS NM 1.40+)
+    # (2) plain space-separated `0.0.0.0/0 10.0.0.1 30000`
+    for fmt_name, initial_routes, persisted_after_add in (
+        (
+            "nm-structured-dict",
+            "{ ip = 0.0.0.0/0, nh = 10.0.0.1, mt = 100 }, { ip = 10.99.0.0/16, nh = 10.0.0.1, mt = 200 }",
+            "{ ip = 10.99.0.0/16, nh = 10.0.0.1, mt = 200 }, { ip = 0.0.0.0/0, nh = 10.0.0.1, mt = 30000 }",
+        ),
+        (
+            "nm-plain",
+            "0.0.0.0/0 10.0.0.1 100, 10.99.0.0/16 10.0.0.1 200",
+            "10.99.0.0/16 10.0.0.1 200, 0.0.0.0/0 10.0.0.1 30000",
+        ),
+    ):
+        with tempfile.TemporaryDirectory(prefix="kh-nm-sim-") as directory:
+            sim_dir = Path(directory)
+            bin_dir = sim_dir / "bin"
+            bin_dir.mkdir()
+            nm_log = sim_dir / "nm.log"
+            added_flag = sim_dir / "added"
+            rt_flag = sim_dir / "rt_replaced"
+            (bin_dir / "systemctl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "ping").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "ip").write_text(
+                f"#!/bin/sh\n"
+                f"if [ \"$1\" = \"-4\" ] && [ \"$2\" = \"route\" ] && [ \"$3\" = \"show\" ] && [ \"$4\" = \"10.0.0.0/16\" ]; then\n"
+                f"  echo '10.0.0.0/16 via 10.0.0.1 dev eth1 proto dhcp metric 100'\n"
+                f"  exit 0\n"
+                f"fi\n"
+                f"if [ \"$1\" = \"-4\" ] && [ \"$2\" = \"route\" ] && [ \"$3\" = \"show\" ] && [ \"$4\" = \"default\" ]; then\n"
+                f"  if [ -f {rt_flag} ]; then echo 'default via 10.0.0.1 dev eth1 metric 30000'; else echo 'default via 10.0.0.1 dev eth1 metric 100'; fi\n"
+                f"  exit 0\n"
+                f"fi\n"
+                f"if [ \"$1\" = \"-4\" ] && [ \"$2\" = \"route\" ] && [ \"$3\" = \"replace\" ]; then\n"
+                f"  echo 1 > {rt_flag}\n"
+                f"  exit 0\n"
+                f"fi\n"
+                f"exit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "nmcli").write_text(
+                f"#!/bin/sh\n"
+                f"echo \"$*\" >> {nm_log}\n"
+                f"if [ \"$1\" = \"-g\" ] && [ \"$2\" = \"GENERAL.CON-UUID\" ]; then echo 'uuid-eth1'; exit 0; fi\n"
+                f"if [ \"$1\" = \"-g\" ] && [ \"$2\" = \"ipv4.routes\" ]; then\n"
+                f"  if [ -f {added_flag} ]; then printf '%s\\n' '{persisted_after_add}'; else printf '%s\\n' '{initial_routes}'; fi\n"
+                f"  exit 0\n"
+                f"fi\n"
+                f"if [ \"$1\" = \"connection\" ] && [ \"$2\" = \"modify\" ] && [ \"$4\" = \"+ipv4.routes\" ]; then echo 1 > {added_flag}; fi\n"
+                f"exit 0\n",
+                encoding="utf-8",
+            )
+            for tool in ("systemctl", "ping", "ip", "nmcli"):
+                (bin_dir / tool).chmod(0o755)
+            sim_env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "KH_NETWORK_IPV4_CIDR": "10.0.0.0/16",
+                "KH_NETWORK_GW_IPV4": "10.0.0.1",
+                "KH_NAT_GATEWAY_IP": "10.0.255.1",
+            }
+            res = subprocess.run(["sh", "-c", route_script], env=sim_env, text=True, capture_output=True)
+            if res.returncode != 0:
+                fail(label, f"nat_router_node_route_reconcile_script failed for {fmt_name}: {res.stdout}{res.stderr}")
+            nm_calls = nm_log.read_text(encoding="utf-8")
+            if "connection modify uuid-eth1 -ipv4.routes 0.0.0.0/0 10.0.0.1 100" not in nm_calls:
+                fail(label, f"{fmt_name}: stale 0.0.0.0/0 route was not removed: {nm_calls!r}")
+            if not rt_flag.exists():
+                fail(label, f"{fmt_name}: stale metric-100 runtime default route was not replaced with metric 30000")
+
     print_pass(
         label,
-        "retain_node_public_ips staging, bastion-verified NM route reconcilers, and primary-network filtering verified",
+        "retain_node_public_ips staging, structured/plain NM route parsing, runtime metric enforcement, and private-SSH routing verified",
     )
 
 
@@ -3557,7 +3669,8 @@ def assert_agent_drain_on_destroy_contract() -> None:
 
     var_start = vars_src.index('variable "agent_drain_on_destroy"')
     var_end = vars_src.index("\nvariable ", var_start + 1)
-    var_block = normalize_hcl(vars_src[var_start:var_end])
+    var_raw = vars_src[var_start:var_end]
+    var_block = normalize_hcl(var_raw)
     for fragment in (
         "nullable=true",
         "default=null",
@@ -3581,6 +3694,8 @@ def assert_agent_drain_on_destroy_contract() -> None:
         "terraform_data.agents",
         "hcloud_volume.longhorn_volume",
         "hcloud_volume.attached_agent_volume",
+        "hcloud_floating_ip_assignment.agents",
+        "terraform_data.configure_floating_ip",
         "terraform_data.control_planes",
         "hcloud_server.nat_router",
     ):
@@ -3606,44 +3721,93 @@ def assert_agent_drain_on_destroy_contract() -> None:
         if forbidden in drain_body:
             fail(label, f"agent_drain_on_destroy_script_body must not bypass PDB/safety with {forbidden!r}")
 
-    # Stateful provider-free check: default null creates 0 guards, arming creates 1 per agent,
-    # disarming { enabled = false } updates in-place (zero destroy/drain), and removing an agent
-    # destroys only that agent's guard.
+    # Mocked execution tests for agent_drain_on_destroy_script_body:
+    # (1) disarmed exits 0 without touching kubectl, (2) armed runs cordon -> Longhorn eviction -> drain -> delete node,
+    # (3) unreachable /readyz fails closed.
+    with tempfile.TemporaryDirectory(prefix="kh-drain-sim-") as directory:
+        sim_dir = Path(directory)
+        bin_dir = sim_dir / "bin"
+        bin_dir.mkdir()
+        klog = sim_dir / "kctl.log"
+        readyz_file = sim_dir / "readyz"
+        lh_patched = sim_dir / "lh_patched"
+        (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "kubectl").write_text(
+            f"#!/bin/sh\n"
+            f"echo \"$*\" >> {klog}\n"
+            f"if [ \"$1\" = \"get\" ] && [ \"$2\" = \"--raw=/readyz\" ]; then cat {readyz_file}; exit 0; fi\n"
+            f"if [ \"$1\" = \"-n\" ] && [ \"$3\" = \"patch\" ]; then echo 1 > {lh_patched}; exit 0; fi\n"
+            f"if [ \"$1\" = \"-n\" ] && [ \"$3\" = \"get\" ] && [ \"$4\" = \"replicas.longhorn.io\" ]; then\n"
+            f"  if [ ! -f {lh_patched} ]; then echo 'rep-1 agent-a'; fi\n"
+            f"  exit 0\n"
+            f"fi\n"
+            f"exit 0\n",
+            encoding="utf-8",
+        )
+        for tool in ("sleep", "flock", "kubectl"):
+            (bin_dir / tool).chmod(0o755)
+        # Override LOCK_FILE to writable tempdir for non-root test execution
+        test_body = drain_body.replace('LOCK_FILE="/run/kh-agent-drain.lock"', f'LOCK_FILE="{sim_dir}/drain.lock"')
+        sim_env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        # Case 1: disarmed
+        klog.write_text("", encoding="utf-8")
+        disarm_script = "set -euo pipefail\nENABLED='false'\nNODE_NAME='agent-a'\nTIMEOUT='300'\nEVICT_LONGHORN='true'\nDELETE_NODE='true'\nKUBECTL='kubectl'\nLONGHORN_NS='longhorn-system'\n" + test_body
+        res = subprocess.run(["bash", "-c", disarm_script], env=sim_env, text=True, capture_output=True)
+        if res.returncode != 0 or klog.read_text(encoding="utf-8").strip() != "":
+            fail(label, f"disarmed drain script unexpectedly ran kubectl or failed: {res.stdout}{res.stderr}")
+
+        # Case 2: armed happy path
+        klog.write_text("", encoding="utf-8")
+        readyz_file.write_text("ok\n", encoding="utf-8")
+        armed_script = disarm_script.replace("ENABLED='false'", "ENABLED='true'")
+        res = subprocess.run(["bash", "-c", armed_script], env=sim_env, text=True, capture_output=True)
+        if res.returncode != 0:
+            fail(label, f"armed drain script failed: {res.stdout}{res.stderr}")
+        calls = klog.read_text(encoding="utf-8")
+        for expected_call in (
+            "cordon agent-a",
+            "-n longhorn-system patch nodes.longhorn.io agent-a",
+            "drain agent-a --ignore-daemonsets --delete-emptydir-data --timeout=300s",
+            "delete node agent-a --ignore-not-found=true",
+        ):
+            if expected_call not in calls:
+                fail(label, f"armed drain script missing expected kubectl call {expected_call!r}: {calls!r}")
+
+        # Case 3: unreachable /readyz fails closed
+        readyz_file.write_text("error\n", encoding="utf-8")
+        res = subprocess.run(["bash", "-c", armed_script], env=sim_env, text=True, capture_output=True)
+        if res.returncode == 0:
+            fail(label, "armed drain script failed open when /readyz was unreachable")
+
+    # Stateful provider-free check + real variable validation negative checks (29, 3601, 300.5).
     with tempfile.TemporaryDirectory(prefix="kh-drain-state-") as directory:
         state_dir = Path(directory)
         (state_dir / "main.tf").write_text(
-            """
-variable "agent_keys" {
+            f"""
+variable "agent_keys" {{
   type    = set(string)
   default = ["0-0-agent", "0-1-agent"]
-}
+}}
 
-variable "agent_drain_on_destroy" {
-  nullable = true
-  default  = null
-  type = object({
-    enabled         = optional(bool, false)
-    timeout_seconds = optional(number, 300)
-    evict_longhorn  = optional(bool, true)
-    delete_node     = optional(bool, true)
-  })
-}
+{var_raw}
 
-resource "terraform_data" "agent_server" {
+resource "terraform_data" "agent_server" {{
   for_each = var.agent_keys
   input    = each.key
-}
+}}
 
-resource "terraform_data" "agent_drain_on_destroy" {
+resource "terraform_data" "agent_drain_on_destroy" {{
   for_each = var.agent_drain_on_destroy != null ? var.agent_keys : toset([])
-  triggers_replace = {
+  triggers_replace = {{
     agent_id = terraform_data.agent_server[each.key].id
-  }
-  input = {
+  }}
+  input = {{
     enabled = coalesce(var.agent_drain_on_destroy.enabled, false)
     timeout = coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)
-  }
-}
+  }}
+}}
 """,
             encoding="utf-8",
         )
@@ -3668,6 +3832,14 @@ resource "terraform_data" "agent_drain_on_destroy" {
         if any("agent_drain_on_destroy" in addr for addr in default_actions):
             fail(label, f"default null agent_drain_on_destroy created unexpected resources: {default_actions!r}")
 
+        for bad_timeout in ("29", "3601", "300.5"):
+            bad = subprocess.run(
+                ["terraform", "plan", "-input=false", "-no-color", f"-var=agent_drain_on_destroy={{enabled=true,timeout_seconds={bad_timeout}}}"],
+                cwd=state_dir, env=tf_env, text=True, capture_output=True,
+            )
+            if bad.returncode == 0 or "integer between 30 and 3600" not in " ".join((bad.stdout + bad.stderr).split()):
+                fail(label, f"agent_drain_on_destroy validation failed to reject timeout_seconds={bad_timeout}")
+
         run_tf("apply", "-auto-approve", "-input=false", "-no-color", "-var=agent_drain_on_destroy={enabled=true}")
         disarm_actions = plan_actions("-var=agent_drain_on_destroy={enabled=false}")
         for key in ("0-0-agent", "0-1-agent"):
@@ -3683,7 +3855,7 @@ resource "terraform_data" "agent_drain_on_destroy" {
 
     print_pass(
         label,
-        "null default zero-diff, flock serialization, fail-closed Longhorn+PDB drain, and in-place disarm verified",
+        "null default zero-diff, timeout validation negatives, flock+Longhorn+PDB mock execution, and in-place disarm verified",
     )
 
 

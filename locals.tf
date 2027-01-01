@@ -2007,135 +2007,248 @@ EOT
   }
 
   k3s_control_plane_kube_proxy_verify_script = <<-EOT
-    set -euo pipefail
-    if ! systemctl is-active --quiet k3s; then
-      echo "ERROR: k3s.service is not active on this control plane while verifying enable_kube_proxy=false." >&2
-      exit 1
-    fi
-    if ! command -v ss >/dev/null 2>&1; then
-      echo "WARN: ss is unavailable; skipping TCP :10256 embedded kube-proxy check." >&2
-      exit 0
-    fi
-    for _ in $(seq 1 30); do
-      if ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
-        echo "Control plane k3s has released TCP :10256 (disable-kube-proxy active)."
-        exit 0
-      fi
-      sleep 2
-    done
-    echo "ERROR: k3s on this control plane is still listening on TCP :10256 (embedded kube-proxy is still active)." >&2
-    echo "If kubernetes_config_updates_use_kured_sentinel=true deferred restarts, wait for Kured to reboot all control planes (or restart k3s) and re-run terraform apply before agents and Cilium reconcile." >&2
+bash -euo pipefail <<'KH_K3S_CP_KUBE_PROXY_VERIFY'
+if ! systemctl is-active --quiet k3s; then
+  echo "ERROR: k3s.service is not active on this control plane while verifying enable_kube_proxy=false." >&2
+  exit 1
+fi
+if ! command -v ss >/dev/null 2>&1; then
+  echo "WARN: ss is unavailable; skipping TCP :10256 embedded kube-proxy check." >&2
+  exit 0
+fi
+if [ "$(id -u)" -ne 0 ]; then
+  echo "ERROR: root privileges are required for ss -p inspection of TCP :10256." >&2
+  exit 1
+fi
+for _ in $(seq 1 30); do
+  if ! SS_OUT="$(ss -tlnHp '( sport = :10256 )')"; then
+    echo "ERROR: ss failed while inspecting TCP :10256 on control plane." >&2
     exit 1
+  fi
+  if ! printf '%s\n' "$SS_OUT" | grep -Eq 'users:\(\("k3s'; then
+    echo "Control plane k3s has released TCP :10256 (disable-kube-proxy active)."
+    exit 0
+  fi
+  sleep 2
+done
+echo "ERROR: k3s on this control plane is still listening on TCP :10256 (embedded kube-proxy is still active)." >&2
+echo "If kubernetes_config_updates_use_kured_sentinel=true deferred restarts, wait for Kured to reboot all control planes (or restart k3s) and re-run terraform apply before agents and Cilium reconcile." >&2
+exit 1
+KH_K3S_CP_KUBE_PROXY_VERIFY
   EOT
 
   k3s_agent_kube_proxy_reconcile_script = <<-EOT
-    set -euo pipefail
-    if ! systemctl is-active --quiet k3s-agent; then
-      echo "k3s-agent is not active yet; initial bootstrap will inherit disable-kube-proxy=true from the control plane."
-      exit 0
-    fi
-    if ! command -v ss >/dev/null 2>&1; then
-      echo "WARN: ss is unavailable; restarting k3s-agent to pick up disable-kube-proxy=true." >&2
-      systemctl restart k3s-agent
-      exit 0
-    fi
-    if ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
-      echo "k3s-agent already has embedded kube-proxy disabled (TCP :10256 not held by k3s); no restart needed."
-      exit 0
-    fi
-    echo "k3s-agent is still running embedded kube-proxy on TCP :10256; restarting k3s-agent to pick up disable-kube-proxy=true..."
-    systemctl restart k3s-agent
-    for _ in $(seq 1 30); do
-      if systemctl is-active --quiet k3s-agent && ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
+bash -euo pipefail <<'KH_K3S_AGENT_KUBE_PROXY_RECONCILE'
+if [ "$(id -u)" -eq 0 ]; then
+  SS_CMD=(ss)
+  SYSCTL_CMD=(systemctl)
+elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  SS_CMD=(sudo -n ss)
+  SYSCTL_CMD=(sudo -n systemctl)
+else
+  echo "ERROR: root or passwordless sudo is required to inspect TCP :10256 and reconcile k3s-agent." >&2
+  exit 1
+fi
+
+if ! "$${SYSCTL_CMD[@]}" is-active --quiet k3s-agent; then
+  echo "k3s-agent is not active yet; initial bootstrap will inherit disable-kube-proxy=true from the control plane."
+  exit 0
+fi
+if ! command -v ss >/dev/null 2>&1; then
+  echo "WARN: ss is unavailable; restarting k3s-agent to pick up disable-kube-proxy=true." >&2
+  "$${SYSCTL_CMD[@]}" restart k3s-agent
+  exit 0
+fi
+
+check_k3s_holding_10256() {
+  local ss_out
+  if ! ss_out="$("$${SS_CMD[@]}" -tlnHp '( sport = :10256 )')"; then
+    echo "ERROR: ss failed while inspecting TCP :10256 on agent." >&2
+    return 2
+  fi
+  if printf '%s\n' "$ss_out" | grep -Eq 'users:\(\("k3s'; then
+    return 0
+  fi
+  return 1
+}
+
+rc=0
+check_k3s_holding_10256 || rc=$?
+if [ "$rc" -eq 2 ]; then
+  exit 1
+elif [ "$rc" -eq 1 ]; then
+  echo "k3s-agent already has embedded kube-proxy disabled (TCP :10256 not held by k3s); no restart needed."
+  exit 0
+fi
+
+echo "k3s-agent is still running embedded kube-proxy on TCP :10256; restarting k3s-agent to pick up disable-kube-proxy=true..."
+"$${SYSCTL_CMD[@]}" restart k3s-agent
+# Allow k3s-agent to finish supervisor sync and async kube-proxy startup (if any) before declaring :10256 clear.
+sleep 5
+CLEAN_STREAK=0
+for _ in $(seq 1 20); do
+  if "$${SYSCTL_CMD[@]}" is-active --quiet k3s-agent; then
+    rc=0
+    check_k3s_holding_10256 || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      exit 1
+    elif [ "$rc" -eq 1 ]; then
+      CLEAN_STREAK=$((CLEAN_STREAK + 1))
+      if [ "$CLEAN_STREAK" -ge 2 ]; then
         echo "k3s-agent restarted and released TCP :10256."
         exit 0
       fi
-      sleep 2
-    done
-    echo "ERROR: k3s-agent is still listening on TCP :10256 after restart. Ensure every k3s control-plane supervisor has restarted with disable-kube-proxy: true before re-running terraform apply." >&2
-    exit 1
+      sleep 5
+      continue
+    fi
+  fi
+  CLEAN_STREAK=0
+  sleep 2
+done
+echo "ERROR: k3s-agent is still listening on TCP :10256 after restart. Ensure every k3s control-plane supervisor has restarted with disable-kube-proxy: true before re-running terraform apply." >&2
+exit 1
+KH_K3S_AGENT_KUBE_PROXY_RECONCILE
   EOT
 
   use_existing_network = var.existing_network != null
 
   nat_router_node_route_reconcile_script = <<-EOT
-    set -euo pipefail
-    : "$${KH_NETWORK_IPV4_CIDR:?KH_NETWORK_IPV4_CIDR must be set}"
-    : "$${KH_NETWORK_GW_IPV4:?KH_NETWORK_GW_IPV4 must be set}"
-    : "$${KH_NAT_GATEWAY_IP:?KH_NAT_GATEWAY_IP must be set}"
-    METRIC=30000
+bash -euo pipefail <<'KH_NAT_ROUTE_RECONCILE'
+: "$${KH_NETWORK_IPV4_CIDR:?KH_NETWORK_IPV4_CIDR must be set}"
+: "$${KH_NETWORK_GW_IPV4:?KH_NETWORK_GW_IPV4 must be set}"
+: "$${KH_NAT_GATEWAY_IP:?KH_NAT_GATEWAY_IP must be set}"
+METRIC=30000
 
-    PRIV_IF=$(ip -4 route show "$KH_NETWORK_IPV4_CIDR" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
-    if [ -z "$PRIV_IF" ]; then
-      ROUTE_LINE=$(ip -4 route get "$KH_NETWORK_GW_IPV4" 2>/dev/null || true)
-      if [ -n "$ROUTE_LINE" ] && ! printf '%s\n' "$ROUTE_LINE" | grep -q ' via '; then
-        PRIV_IF=$(printf '%s\n' "$ROUTE_LINE" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
-      fi
-    fi
-    if [ -z "$PRIV_IF" ]; then
-      echo "ERROR: Could not determine private network interface for $KH_NETWORK_IPV4_CIDR ($KH_NETWORK_GW_IPV4)." >&2
-      exit 1
-    fi
+normalize_nm_routes() {
+  awk '
+    function emit(rec,   dst, nh, mt, n, parts, i) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", rec)
+      if (rec == "") return
+      if (index(rec, "ip =") > 0 || index(rec, "ip=") > 0) {
+        dst = ""; nh = ""; mt = ""
+        gsub(/[{}]/, "", rec)
+        n = split(rec, parts, ",")
+        for (i = 1; i <= n; i++) {
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+          if (parts[i] ~ /^ip[[:space:]]*=/) { sub(/^ip[[:space:]]*=[[:space:]]*/, "", parts[i]); dst = parts[i] }
+          else if (parts[i] ~ /^nh[[:space:]]*=/) { sub(/^nh[[:space:]]*=[[:space:]]*/, "", parts[i]); nh = parts[i] }
+          else if (parts[i] ~ /^mt[[:space:]]*=/) { sub(/^mt[[:space:]]*=[[:space:]]*/, "", parts[i]); mt = parts[i] }
+        }
+        if (dst != "") {
+          if (mt != "") printf "%s %s %s\n", dst, nh, mt
+          else printf "%s %s\n", dst, nh
+        }
+      } else {
+        n = split(rec, parts, /[[:space:]]+/)
+        if (n >= 3) printf "%s %s %s\n", parts[1], parts[2], parts[3]
+        else if (n == 2) printf "%s %s\n", parts[1], parts[2]
+      }
+    }
+    {
+      if (index($0, "{") > 0) {
+        n = split($0, blocks, "}")
+        for (i = 1; i <= n; i++) {
+          sub(/^[[:space:],;]*/, "", blocks[i])
+          if (blocks[i] != "") emit(blocks[i])
+        }
+      } else {
+        n = split($0, blocks, ",")
+        for (i = 1; i <= n; i++) emit(blocks[i])
+      }
+    }
+  '
+}
 
-    if ! systemctl is-active --quiet NetworkManager; then
-      echo "ERROR: NetworkManager is not active; cannot persist private fallback default route for NAT router migration." >&2
-      exit 1
-    fi
+has_runtime_fallback_route() {
+  ip -4 route show default dev "$PRIV_IF" 2>/dev/null | awk -v gw="$KH_NETWORK_GW_IPV4" -v mt="$METRIC" '
+    {
+      gw_ok = 0; mt_ok = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i == "via" && $(i + 1) == gw) gw_ok = 1
+        if ($i == "metric" && $(i + 1) == mt) mt_ok = 1
+      }
+      if (gw_ok && mt_ok) found = 1
+    }
+    END { exit !found }
+  '
+}
 
-    NM_UUID=$(nmcli -g GENERAL.CON-UUID device show "$PRIV_IF" 2>/dev/null | head -n 1)
-    if [ -z "$NM_UUID" ] || [ "$NM_UUID" = "--" ]; then
-      echo "ERROR: No active NetworkManager connection UUID found for $PRIV_IF." >&2
-      exit 1
-    fi
+PRIV_IF=$(ip -4 route show "$KH_NETWORK_IPV4_CIDR" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
+if [ -z "$PRIV_IF" ]; then
+  ROUTE_LINE=$(ip -4 route get "$KH_NETWORK_GW_IPV4" 2>/dev/null || true)
+  if [ -n "$ROUTE_LINE" ] && ! printf '%s\n' "$ROUTE_LINE" | grep -q ' via '; then
+    PRIV_IF=$(printf '%s\n' "$ROUTE_LINE" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
+  fi
+fi
+if [ -z "$PRIV_IF" ]; then
+  echo "ERROR: Could not determine private network interface for $KH_NETWORK_IPV4_CIDR ($KH_NETWORK_GW_IPV4)." >&2
+  exit 1
+fi
 
-    PERSISTED_ROUTES=$(nmcli -g ipv4.routes connection show "$NM_UUID" 2>/dev/null || true)
-    printf '%s\n' "$PERSISTED_ROUTES" | tr ',' '\n' | while IFS= read -r ROUTE; do
-      ROUTE=$(printf '%s\n' "$ROUTE" | awk '{$1=$1; print}')
-      case "$ROUTE" in
-        "0.0.0.0/0 "*)
-          nmcli connection modify "$NM_UUID" -ipv4.routes "$ROUTE"
-          ;;
-      esac
-    done
+if ! systemctl is-active --quiet NetworkManager; then
+  echo "ERROR: NetworkManager is not active; cannot persist private fallback default route for NAT router migration." >&2
+  exit 1
+fi
 
-    nmcli connection modify "$NM_UUID" +ipv4.routes "0.0.0.0/0 $KH_NETWORK_GW_IPV4 $METRIC"
-    nmcli connection modify "$NM_UUID" ipv4.never-default yes
-    nmcli connection modify "$NM_UUID" ipv6.never-default yes
-    nmcli connection modify "$NM_UUID" ipv4.route-metric "$METRIC"
-    nmcli device reapply "$PRIV_IF" >/dev/null 2>&1 || nmcli connection up "$NM_UUID" >/dev/null
+NM_UUID=$(nmcli -g GENERAL.CON-UUID device show "$PRIV_IF" 2>/dev/null | head -n 1)
+if [ -z "$NM_UUID" ] || [ "$NM_UUID" = "--" ]; then
+  echo "ERROR: No active NetworkManager connection UUID found for $PRIV_IF." >&2
+  exit 1
+fi
 
-    if ! nmcli -g ipv4.routes connection show "$NM_UUID" | tr ',' '\n' | awk -v gw="$KH_NETWORK_GW_IPV4" -v mt="$METRIC" '$1=="0.0.0.0/0" && $2==gw && $3==mt {found=1} END {exit !found}'; then
-      echo "ERROR: Persisted NetworkManager fallback route verification failed on $PRIV_IF ($NM_UUID)." >&2
-      exit 1
-    fi
+PERSISTED_ROUTES=$(nmcli -g ipv4.routes connection show "$NM_UUID" 2>/dev/null || true)
+printf '%s\n' "$PERSISTED_ROUTES" | normalize_nm_routes | while IFS= read -r ROUTE; do
+  case "$ROUTE" in
+    "0.0.0.0/0 "*)
+      nmcli connection modify "$NM_UUID" -ipv4.routes "$ROUTE"
+      ;;
+  esac
+done
 
-    if ! ip -4 route show default dev "$PRIV_IF" | grep -Fq "via $KH_NETWORK_GW_IPV4"; then
-      ip -4 route replace default via "$KH_NETWORK_GW_IPV4" dev "$PRIV_IF" metric "$METRIC"
-    fi
-    if ! ip -4 route show default dev "$PRIV_IF" | grep -Fq "via $KH_NETWORK_GW_IPV4"; then
-      echo "ERROR: Runtime fallback default route via $KH_NETWORK_GW_IPV4 on $PRIV_IF is missing." >&2
-      exit 1
-    fi
+nmcli connection modify "$NM_UUID" +ipv4.routes "0.0.0.0/0 $KH_NETWORK_GW_IPV4 $METRIC"
+nmcli connection modify "$NM_UUID" ipv4.never-default yes
+nmcli connection modify "$NM_UUID" ipv6.never-default yes
+nmcli connection modify "$NM_UUID" ipv4.route-metric "$METRIC"
+nmcli device reapply "$PRIV_IF" >/dev/null 2>&1 || nmcli connection up "$NM_UUID" >/dev/null
 
-    PING_OK=false
-    for _ in $(seq 1 15); do
-      if ping -c 1 -W 2 "$KH_NAT_GATEWAY_IP" >/dev/null 2>&1; then
-        PING_OK=true
-        break
-      fi
-      sleep 2
-    done
-    if [ "$PING_OK" != "true" ]; then
-      echo "ERROR: NAT gateway $KH_NAT_GATEWAY_IP is not reachable over private interface $PRIV_IF." >&2
-      exit 1
-    fi
+if ! nmcli -g ipv4.routes connection show "$NM_UUID" | normalize_nm_routes | awk -v gw="$KH_NETWORK_GW_IPV4" -v mt="$METRIC" '$1=="0.0.0.0/0" && $2==gw && $3==mt {found=1} END {exit !found}'; then
+  echo "ERROR: Persisted NetworkManager fallback route verification failed on $PRIV_IF ($NM_UUID)." >&2
+  exit 1
+fi
 
-    echo "Verified persisted private fallback default route (0.0.0.0/0 via $KH_NETWORK_GW_IPV4 metric $METRIC on $PRIV_IF) and NAT gateway reachability ($KH_NAT_GATEWAY_IP)."
+if ! has_runtime_fallback_route; then
+  ip -4 route replace default via "$KH_NETWORK_GW_IPV4" dev "$PRIV_IF" metric "$METRIC"
+fi
+if ! has_runtime_fallback_route; then
+  echo "ERROR: Runtime fallback default route via $KH_NETWORK_GW_IPV4 metric $METRIC on $PRIV_IF is missing." >&2
+  exit 1
+fi
+
+PING_OK=false
+for _ in $(seq 1 15); do
+  if ping -c 1 -W 2 "$KH_NAT_GATEWAY_IP" >/dev/null 2>&1; then
+    PING_OK=true
+    break
+  fi
+  sleep 2
+done
+if [ "$PING_OK" != "true" ]; then
+  echo "ERROR: NAT gateway $KH_NAT_GATEWAY_IP is not reachable over private interface $PRIV_IF." >&2
+  exit 1
+fi
+
+echo "Verified persisted private fallback default route (0.0.0.0/0 via $KH_NETWORK_GW_IPV4 metric $METRIC on $PRIV_IF) and NAT gateway reachability ($KH_NAT_GATEWAY_IP)."
+KH_NAT_ROUTE_RECONCILE
   EOT
 
-  use_nat_router                    = var.nat_router != null
-  nat_router_retain_node_public_ips = var.nat_router != null && try(var.nat_router.retain_node_public_ips, false)
-  nat_router_force_private_nodes    = local.use_nat_router && !local.nat_router_retain_node_public_ips
+  use_nat_router                           = var.nat_router != null
+  nat_router_retain_node_public_ips        = var.nat_router != null && coalesce(try(var.nat_router.retain_node_public_ips, null), false)
+  nat_router_force_private_nodes           = local.use_nat_router && !local.nat_router_retain_node_public_ips
+  ssh_prefer_private_network_control_plane = var.ssh_use_private_network || local.nat_router_retain_node_public_ips
+  ssh_prefer_private_network_by_agent = {
+    for k, v in local.agent_nodes :
+    k => var.ssh_use_private_network || (local.nat_router_retain_node_public_ips && v.network_id == 0)
+  }
 
   use_per_nodepool_subnets = var.network_subnet_mode == "per_nodepool"
 
@@ -2857,7 +2970,7 @@ for _ in $(seq 1 15); do
 done
 
 if [ "$API_READY" != "true" ]; then
-  echo "ERROR: Kubernetes API /readyz is unreachable; refusing to destroy agent $NODE_NAME undrained. If intentionally tearing down an unreachable cluster, disarm first (agent_drain_on_destroy = { enabled = false }) or remove the drain guard from state." >&2
+  echo "ERROR: Kubernetes API /readyz is unreachable; refusing to destroy agent $NODE_NAME undrained. If the first control plane is still SSH-reachable and you are intentionally tearing down the cluster, disarm first (agent_drain_on_destroy = { enabled = false } + terraform apply); if SSH itself is unreachable, remove the drain guard from state with 'terraform state rm'." >&2
   exit 1
 fi
 
@@ -2930,15 +3043,16 @@ EOT
       bastion_user        = local.ssh_bastion.bastion_user
       bastion_private_key = local.ssh_bastion.bastion_private_key
       drain_script = join("\n", [
-        "set -euo pipefail",
-        format("ENABLED=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.enabled, false)))),
-        format("NODE_NAME=%s", jsonencode(module.agents[k].name)),
-        format("TIMEOUT=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)))),
-        format("EVICT_LONGHORN=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.evict_longhorn, true)))),
-        format("DELETE_NODE=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.delete_node, true)))),
-        format("KUBECTL=%s", jsonencode(local.kubectl_cli)),
-        format("LONGHORN_NS=%s", jsonencode(var.longhorn_namespace)),
+        "bash -euo pipefail <<'KH_AGENT_DRAIN'",
+        "ENABLED='${replace(tostring(coalesce(var.agent_drain_on_destroy.enabled, false)), "'", "'\\''")}'",
+        "NODE_NAME='${replace(module.agents[k].name, "'", "'\\''")}'",
+        "TIMEOUT='${replace(tostring(coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)), "'", "'\\''")}'",
+        "EVICT_LONGHORN='${replace(tostring(coalesce(var.agent_drain_on_destroy.evict_longhorn, true)), "'", "'\\''")}'",
+        "DELETE_NODE='${replace(tostring(coalesce(var.agent_drain_on_destroy.delete_node, true)), "'", "'\\''")}'",
+        "KUBECTL='${replace(local.kubectl_cli, "'", "'\\''")}'",
+        "LONGHORN_NS='${replace(var.longhorn_namespace, "'", "'\\''")}'",
         local.agent_drain_on_destroy_script_body,
+        "KH_AGENT_DRAIN",
       ])
     }
   }
@@ -3514,7 +3628,7 @@ additionalTolerations:
 
   hetzner_ccm_values = module.values_merger_hetzner_ccm.values
 
-  haproxy_node_public_proxy_protocol_ips = var.haproxy_trust_node_public_ips ? distinct(compact(concat(
+  haproxy_node_public_proxy_protocol_ips = var.haproxy_trust_node_public_ips && var.ingress_controller == "haproxy" ? distinct(compact(concat(
     [for v in values(module.control_planes) : v.ipv4_address != null && v.ipv4_address != "" ? "${v.ipv4_address}/32" : null],
     [for v in values(module.control_planes) : v.ipv6_address != null && v.ipv6_address != "" ? "${v.ipv6_address}/128" : null],
     [for v in values(module.agents) : v.ipv4_address != null && v.ipv4_address != "" ? "${v.ipv4_address}/32" : null],

@@ -46,13 +46,29 @@ Options:
   --kubeconfig <path>      Path to kubeconfig (default: $KUBECONFIG)
   --ssh-key <path>         SSH private key for post-reboot egress verification
   --ssh-port <port>        SSH port (default: 22)
-  --nat-bastion <ip>       NAT router public/private bastion IP (auto-detected if omitted)
+  --nat-bastion <ip>       NAT router bastion IP (auto-detected public IP; pass private IP if use_private_nat_router_bastion=true)
   --nat-user <user>        NAT bastion SSH username (default: nat-router)
   --drain-timeout <sec>    kubectl drain timeout in seconds (default: 300)
   --verify-wait <sec>      Seconds to wait for node SSH + Ready after reboot (default: 240)
   --final-apply            Run a final untargeted apply after all nodes migrate
   -h, --help               Show this help
 EOF
+}
+
+require_positive_int() {
+  local flag="$1"
+  local val="$2"
+  local max="${3:-}"
+  case "$val" in
+    ''|*[!0-9]*)
+      echo "ERROR: $flag must be a positive integer (got '$val')." >&2
+      exit 2
+      ;;
+  esac
+  if [ "$val" -le 0 ] || { [ -n "$max" ] && [ "$val" -gt "$max" ]; }; then
+    echo "ERROR: $flag out of range (got '$val'${max:+, max $max})." >&2
+    exit 2
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -72,6 +88,10 @@ while [ "$#" -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+require_positive_int "--ssh-port" "$SSH_PORT" 65535
+require_positive_int "--drain-timeout" "$DRAIN_TIMEOUT"
+require_positive_int "--verify-wait" "$VERIFY_WAIT"
 
 detect_cli() {
   if [ -n "$CLI" ]; then
@@ -150,11 +170,11 @@ echo "  Control planes (${#CP_TARGETS[@]}): ${CP_TARGETS[*]:-<none>}"
 if [ "$DRY_RUN" = "true" ]; then
   echo ""
   echo "Dry-run mode: no changes applied. Planned sequence:"
-  for target in "${AGENT_TARGETS[@]}"; do
+  for target in "${AGENT_TARGETS[@]+"${AGENT_TARGETS[@]}"}"; do
     node_name="$(extract_server_field "$target" "name" || echo "<unknown>")"
     echo "  1. [agent] cordon + drain $node_name -> $IAC_CLI apply -target='$target' -> verify private route, DNS/HTTPS egress & Ready -> uncordon"
   done
-  for target in "${CP_TARGETS[@]}"; do
+  for target in "${CP_TARGETS[@]+"${CP_TARGETS[@]}"}"; do
     node_name="$(extract_server_field "$target" "name" || echo "<unknown>")"
     echo "  2. [control-plane] verify cluster Ready -> $IAC_CLI apply -target='$target' -> verify private route, DNS/HTTPS egress & Ready"
   done
@@ -171,13 +191,17 @@ wait_cluster_healthy() {
   echo "Checking Kubernetes API and node readiness..."
   local deadline=$((SECONDS + VERIFY_WAIT))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if "${KCTL[@]}" get --raw=/readyz >/dev/null 2>&1; then
-      local not_ready
-      not_ready="$("${KCTL[@]}" get nodes --no-headers 2>/dev/null | awk '$2 !~ /^Ready/ {print $1}' || true)"
-      if [ -z "$not_ready" ]; then
-        return 0
+    if [ "$("${KCTL[@]}" get --raw=/readyz 2>/dev/null || true)" = "ok" ]; then
+      local nodes_out not_ready
+      if nodes_out="$("${KCTL[@]}" get nodes --no-headers 2>/dev/null)" && [ -n "$nodes_out" ]; then
+        not_ready="$(printf '%s\n' "$nodes_out" | awk '$2 !~ /^Ready/ {print $1}')"
+        if [ -z "$not_ready" ]; then
+          return 0
+        fi
+        echo "  Waiting for nodes to become Ready: $not_ready"
+      else
+        echo "  Waiting for kubectl get nodes..."
       fi
-      echo "  Waiting for nodes to become Ready: $not_ready"
     else
       echo "  Waiting for Kubernetes API /readyz..."
     fi
@@ -194,11 +218,12 @@ verify_node_private_egress() {
   if [ -n "$SSH_KEY" ]; then
     ssh_opts+=(-i "$SSH_KEY")
   fi
-  local proxy_cmd="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p ${SSH_PORT}"
+  local proxy_cmd
+  proxy_cmd="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p $(printf '%q' "$SSH_PORT")"
   if [ -n "$SSH_KEY" ]; then
     proxy_cmd+=" -i $(printf '%q' "$SSH_KEY")"
   fi
-  proxy_cmd+=" -W %h:%p ${NAT_USER}@${NAT_BASTION}"
+  proxy_cmd+=" -W %h:%p $(printf '%q' "${NAT_USER}@${NAT_BASTION}")"
   ssh_opts+=(-o "ProxyCommand=${proxy_cmd}")
 
   echo "Verifying private SSH, default route, and DNS/HTTPS egress on $node_name ($priv_ip) via NAT bastion $NAT_BASTION..."
@@ -243,13 +268,23 @@ migrate_single_node() {
     "${KCTL[@]}" drain "$node_name" --ignore-daemonsets --delete-emptydir-data --timeout="${DRAIN_TIMEOUT}s"
   fi
 
+  local host_mod="${target%.hcloud_server.server}"
+  local apply_args=(apply -auto-approve -input=false "-target=$target")
+  local rdns_cand
+  for rdns_cand in "${host_mod}.hcloud_rdns.server[0]" "${host_mod}.hcloud_rdns.server_ipv6[0]"; do
+    if printf '%s\n' "$STATE_LIST" | grep -Fxq "$rdns_cand"; then
+      apply_args+=("-target=$rdns_cand")
+    fi
+  done
+
   echo "Applying public-IP withdrawal on $target..."
-  "$IAC_CLI" apply -auto-approve -input=false -target="$target"
+  "$IAC_CLI" "${apply_args[@]}"
 
   local post_ipv4
   post_ipv4="$(extract_server_field "$target" "ipv4_address" || true)"
   if [ -n "$post_ipv4" ]; then
-    echo "WARNING: $node_name still reports public ipv4_address=$post_ipv4 after targeted apply (ensure nat_router.retain_node_public_ips is false or unset)." >&2
+    echo "ERROR: $node_name still reports public ipv4_address=$post_ipv4 after targeted apply. Set nat_router.retain_node_public_ips = false (or remove it) before running --execute." >&2
+    exit 1
   fi
 
   verify_node_private_egress "$priv_ip" "$node_name"
@@ -263,11 +298,11 @@ migrate_single_node() {
   echo "=== Completed $role node: $node_name ==="
 }
 
-for target in "${AGENT_TARGETS[@]}"; do
+for target in "${AGENT_TARGETS[@]+"${AGENT_TARGETS[@]}"}"; do
   migrate_single_node "agent" "$target"
 done
 
-for target in "${CP_TARGETS[@]}"; do
+for target in "${CP_TARGETS[@]+"${CP_TARGETS[@]}"}"; do
   migrate_single_node "control-plane" "$target"
 done
 
@@ -278,5 +313,5 @@ if [ "$AUTO_FINAL_APPLY" = "true" ]; then
   wait_cluster_healthy
 else
   echo ""
-  echo "All static nodes migrated serially! Run a final '$IAC_CLI apply' to converge remaining firewall/RDNS/reconcile resources."
+  echo "All static nodes migrated serially! Run a final '$IAC_CLI apply' to converge remaining firewall, route-reconciler, and cleanup resources."
 fi

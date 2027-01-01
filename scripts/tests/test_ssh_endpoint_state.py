@@ -96,6 +96,7 @@ locals {
   control_plane_override_base_names = { for key, node in local.nodes : key => key }
   tailscale_control_plane_magicdns_hosts = { for key, node in local.nodes : key => "${node.name}.example.ts.net" }
   tailscale_use_tailnet_for_terraform = var.case.use_tailnet
+  ssh_prefer_private_network_control_plane = var.case.ssh_use_private_network || try(var.case.nat_router.retain_node_public_ips, false)
   node_transport_tailscale_enabled = var.case.tailnet_enabled
   tailscale_first_control_plane_host = local.tailscale_control_plane_magicdns_hosts.cp0
   control_plane_nodes = {for key, node in local.nodes : key => {labels = [], taints = [], selinux = false}}

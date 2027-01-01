@@ -145,10 +145,12 @@ agent_drain_on_destroy = {
 
 When `enabled = true`, destroying or replacing a static agent (or its attached Longhorn/extra Hetzner volumes) triggers `terraform_data.agent_drain_on_destroy` on the first control plane before Terraform deletes the server or volumes. It serializes parallel destroys via `flock`, verifies `/readyz` is reachable, cordons the node, disables Longhorn scheduling and waits for replica eviction (when Longhorn is present and `evict_longhorn = true`), runs a PodDisruptionBudget-respecting `kubectl drain` (no `--force`, failing closed on timeout or PDB blocks), and optionally deletes the Kubernetes Node object (`delete_node = true`).
 
-To disarm safely before a full cluster destroy (`scripts/destroy.sh` / `terraform destroy`) or before removing the `agent_drain_on_destroy` block:
+To disarm safely before a full cluster destroy (`scripts/destroy.sh` / `terraform destroy`) or before removing the `agent_drain_on_destroy` block while the first control plane is SSH-reachable:
 
 1. Set `agent_drain_on_destroy = { enabled = false }` and run `terraform apply` (this updates `terraform_data.agent_drain_on_destroy` inputs in place with zero drain).
 2. Run your cluster destroy, or remove the block / set `agent_drain_on_destroy = null` in a follow-up apply.
+
+If SSH to the first control plane (or its NAT bastion) is completely unreachable, `remote-exec` cannot connect to check `enabled = false`; remove the drain guard instances from state first (`terraform state rm 'module.kube-hetzner.terraform_data.agent_drain_on_destroy["..."]'`).
 
 #### Serial one-node-at-a-time resize or replacement (`scripts/roll-node.sh`)
 

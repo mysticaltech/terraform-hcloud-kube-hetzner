@@ -48,7 +48,12 @@ def configuration(repo):
         for expression in selected.values():
             expressions.append(expression.replace(f"module.{role}s", "local.nodes"))
         source = (repo / filename).read_text()
-        assert "ssh_use_private_network       = var.ssh_use_private_network" in source
+        expected_attr = (
+            "ssh_use_private_network       = local.ssh_prefer_private_network_by_agent[each.key]"
+            if role == "agent"
+            else "ssh_use_private_network       = local.ssh_prefer_private_network_control_plane"
+        )
+        assert expected_attr in source, (filename, expected_attr)
 
     selected = attributes(repo, "modules/host/locals.tf", {
         "private_connection_host", "private_ssh_host", "default_connection_host", "map_connection_host",
@@ -90,6 +95,11 @@ locals {
   tailscale_control_plane_magicdns_hosts = local.tailscale_agent_magicdns_hosts
   tailscale_use_tailnet_for_terraform = var.case.tailnet
   tailscale_magicdns_domain = var.case.magicdns
+  nat_router_retain_node_public_ips = try(var.case.nat_router_retain_node_public_ips, false)
+  ssh_prefer_private_network_control_plane = var.case.ssh_use_private_network || local.nat_router_retain_node_public_ips
+  ssh_prefer_private_network_by_agent = {
+    n = var.case.ssh_use_private_network || (local.nat_router_retain_node_public_ips && try(var.case.agent_network_id, 0) == 0)
+  }
 ''' + "\n".join(expressions) + '''
 }
 output "routes" {
@@ -171,7 +181,7 @@ def host_cases():
 
 def check_consumers(repo):
     paths = {
-        "agents.tf": "local.agent_ips[",
+        "agents.tf": ("local.agent_ips[", "self.input.ssh_host"),
         "control_planes.tf": "local.control_plane_ips[",
         "init.tf": ("local.first_control_plane_ip", "self.input.ssh_host"),
         "autoscaler-agents.tf": ("local.first_control_plane_ip", "local.tailscale_use_tailnet_for_terraform"),
@@ -179,7 +189,7 @@ def check_consumers(repo):
         "modules/host/main.tf": "local.provisioner_connection_host",
         "modules/user_kustomizations/main.tf": "var.ssh_connection.host",
         "modules/user_kustomization_set/main.tf": "var.ssh_connection.host",
-        "nat-router.tf": "local.nat_router_connection_host[",
+        "nat-router.tf": ("local.nat_router_connection_host[", "module.control_planes[", "module.agents["),
         "robot-nodes.tf": "each.value.host",
     }
     count = 0
@@ -202,7 +212,7 @@ def check_consumers(repo):
                      (repo / "init.tf").read_text())
     assert "local.first_control_plane_ip" in (repo / "kubeconfig.tf").read_text()
     assert "local.first_control_plane_ip" in (repo / "kustomization_user.tf").read_text()
-    assert count == 45, f"Review new/removed connection blocks: {count}"
+    assert count == 51, f"Review new/removed connection blocks: {count}"
     print(f"PASS source contract: {count} connection consumers; NAT/Robot routes remain independent")
 
 
@@ -269,6 +279,12 @@ def cases():
     yield case("missing-primary-not-arbitrary-extra", {"ssh_use_private_network": True,
                "server": {**base["server"], "network": [{"network_id": 1, "ip": "10.1.0.10"}]}},
                route_update={"autoscaler_0": "10.1.0.10", "autoscaler_1": "10.1.0.10"})
+    yield case("nat-router-retain-public-ips-primary", {"nat_router_retain_node_public_ips": True,
+               "agent_network_id": 0}, expected=private,
+               route_update={"host": public, "autoscaler_0": public, "autoscaler_1": public})
+    yield case("nat-router-retain-public-ips-external-agent", {"nat_router_retain_node_public_ips": True,
+               "agent_network_id": 12345}, expected=public,
+               route_update={"initial_control_plane": private, "control_plane": private})
 
 
 def main():

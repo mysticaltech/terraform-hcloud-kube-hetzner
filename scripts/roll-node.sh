@@ -21,9 +21,10 @@
 #      scheduling, sets evictionRequested=true, and waits for 0 replicas on the
 #      node (fails closed on timeout).
 #   4. Runs a PodDisruptionBudget-respecting kubectl drain (fails closed).
-#   5. Runs targeted terraform/tofu apply (with optional -replace).
-#   6. Waits for the node to return Ready, re-enables Longhorn scheduling (if
-#      the same node returned), uncordons it, and verifies cluster health before
+#   5. Runs targeted terraform/tofu apply (with optional -replace + full per-node
+#      module and root-resource targeting so replaced nodes converge cleanly).
+#   6. Waits for the node to return Ready, re-enables Longhorn scheduling when
+#      the node name returns, uncordons it, and verifies cluster health before
 #      moving to the next node.
 
 set -euo pipefail
@@ -60,7 +61,7 @@ Selection (at least one required):
 Options:
   --dry-run                  Print ordered plan without mutating cluster or state (default)
   --execute                  Execute the serial one-node-at-a-time roll
-  --replace                  Pass -replace=<target> to terraform/tofu apply
+  --replace                  Pass -replace=<target> and target all per-node module/root resources
   --cli <terraform|tofu>     IaC CLI to use (default: auto-detect)
   --kubeconfig <path>        Path to kubeconfig (default: $KUBECONFIG)
   --drain-timeout <sec>      Longhorn eviction and kubectl drain timeout in seconds (default: 300)
@@ -70,6 +71,21 @@ Options:
   --final-apply              Run a final untargeted apply after all selected nodes complete
   -h, --help                 Show this help
 EOF
+}
+
+require_positive_int() {
+  local flag="$1"
+  local val="$2"
+  case "$val" in
+    ''|*[!0-9]*)
+      echo "ERROR: $flag must be a positive integer (got '$val')." >&2
+      exit 2
+      ;;
+  esac
+  if [ "$val" -le 0 ]; then
+    echo "ERROR: $flag must be greater than zero (got '$val')." >&2
+    exit 2
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -94,6 +110,9 @@ while [ "$#" -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+require_positive_int "--drain-timeout" "$DRAIN_TIMEOUT"
+require_positive_int "--verify-wait" "$VERIFY_WAIT"
 
 if [ "$SELECT_ALL" = "false" ] && [ "$SELECT_ALL_AGENTS" = "false" ] && [ "$SELECT_ALL_CPS" = "false" ] && \
    [ "${#TARGETS_EXPLICIT[@]}" -eq 0 ] && [ "${#NODES_EXPLICIT[@]}" -eq 0 ] && [ "${#NODEPOOLS[@]}" -eq 0 ]; then
@@ -146,6 +165,22 @@ extract_server_field() {
   '
 }
 
+extract_quoted_node_key() {
+  local addr="$1"
+  local key="${addr#*\[}"
+  key="${key%%\].hcloud_server.server}"
+  printf '%s' "$key"
+}
+
+extract_raw_node_key() {
+  local addr="$1"
+  local qkey
+  qkey="$(extract_quoted_node_key "$addr")"
+  qkey="${qkey#\"}"
+  qkey="${qkey%\"}"
+  printf '%s' "$qkey"
+}
+
 ALL_AGENT_TARGETS=()
 ALL_CP_TARGETS=()
 while IFS= read -r addr; do
@@ -158,6 +193,21 @@ while IFS= read -r addr; do
       ;;
   esac
 done <<< "$STATE_LIST"
+
+IS_RKE2=false
+if printf '%s\n' "$STATE_LIST" | grep -Eq '(^|\.)terraform_data\.first_control_plane_rke2(\[0\])?$'; then
+  IS_RKE2=true
+fi
+
+FIRST_CP_KEY=""
+if [ "${#ALL_CP_TARGETS[@]}" -gt 0 ]; then
+  FIRST_CP_KEY="$(
+    for cp_addr in "${ALL_CP_TARGETS[@]}"; do
+      extract_raw_node_key "$cp_addr"
+      printf '\n'
+    done | LC_ALL=C sort | head -n 1
+  )"
+fi
 
 SELECTED_AGENTS=()
 SELECTED_CPS=()
@@ -182,10 +232,12 @@ append_unique() {
 matches_nodepool() {
   local addr="$1"
   local pool="$2"
-  case "$addr" in
-    *'-'"$pool"'"].hcloud_server.server') return 0 ;;
-    *) return 1 ;;
-  esac
+  local raw_key pool_part
+  raw_key="$(extract_raw_node_key "$addr")"
+  # Key format is "<pool_index>-<node_index>-<nodepool_name>"
+  pool_part="${raw_key#*-}"
+  pool_part="${pool_part#*-}"
+  [ "$pool_part" = "$pool" ]
 }
 
 if [ "$SELECT_ALL" = "true" ] || [ "$SELECT_ALL_AGENTS" = "true" ]; then
@@ -269,6 +321,23 @@ if [ "$TOTAL_SELECTED" -eq 0 ]; then
   exit 1
 fi
 
+validate_cp_replace_safety() {
+  local target="$1"
+  local node_name="$2"
+  local raw_key
+  raw_key="$(extract_raw_node_key "$target")"
+
+  if [ "${#ALL_CP_TARGETS[@]}" -lt 3 ]; then
+    echo "ERROR: Refusing to --replace control-plane node $node_name with only ${#ALL_CP_TARGETS[@]} control plane(s) in state; etcd quorum requires at least 3 control planes for safe single-node replacement." >&2
+    return 1
+  fi
+  if [ "$IS_RKE2" = "true" ] && [ "$raw_key" = "$FIRST_CP_KEY" ]; then
+    echo "ERROR: Refusing to --replace the initial RKE2 bootstrap control plane ($node_name, key=$raw_key); replacing it re-initializes a separate etcd cluster (split-brain). Use a staged new-nodepool migration instead." >&2
+    return 1
+  fi
+  return 0
+}
+
 echo "Serial Node Roll Plan (CLI=$IAC_CLI, dry_run=$DRY_RUN, replace=$FORCE_REPLACE, evict_longhorn=$EVICT_LONGHORN):"
 echo "  Agents (${#SELECTED_AGENTS[@]}): ${SELECTED_AGENTS[*]:-<none>}"
 echo "  Control planes (${#SELECTED_CPS[@]}): ${SELECTED_CPS[*]:-<none>}"
@@ -280,14 +349,17 @@ if [ "$DRY_RUN" = "true" ]; then
   for target in "${SELECTED_AGENTS[@]+"${SELECTED_AGENTS[@]}"}"; do
     node_name="$(extract_server_field "$target" "name" || echo "<unknown>")"
     replace_flag=""
-    [ "$FORCE_REPLACE" = "true" ] && replace_flag=" -replace='$target'"
+    [ "$FORCE_REPLACE" = "true" ] && replace_flag=" -replace='$target' (+ full per-node targets)"
     echo "  ${step}. [agent] health-check -> cordon $node_name -> Longhorn eviction (if present) -> PDB-respecting drain -> $IAC_CLI apply${replace_flag} -target='$target' -> wait Ready -> re-enable scheduling / uncordon"
     step=$((step + 1))
   done
   for target in "${SELECTED_CPS[@]+"${SELECTED_CPS[@]}"}"; do
     node_name="$(extract_server_field "$target" "name" || echo "<unknown>")"
+    if [ "$FORCE_REPLACE" = "true" ]; then
+      validate_cp_replace_safety "$target" "$node_name"
+    fi
     replace_flag=""
-    [ "$FORCE_REPLACE" = "true" ] && replace_flag=" -replace='$target'"
+    [ "$FORCE_REPLACE" = "true" ] && replace_flag=" -replace='$target' (+ full per-node targets)"
     echo "  ${step}. [control-plane] health-check -> cordon $node_name -> PDB-respecting drain -> $IAC_CLI apply${replace_flag} -target='$target' -> wait Ready -> uncordon"
     step=$((step + 1))
   done
@@ -307,15 +379,19 @@ wait_cluster_healthy() {
   local deadline=$((SECONDS + VERIFY_WAIT))
   while [ "$SECONDS" -lt "$deadline" ]; do
     if [ "$("${KCTL[@]}" get --raw=/readyz 2>/dev/null || true)" = "ok" ]; then
-      local not_ready
-      not_ready="$("${KCTL[@]}" get nodes --no-headers 2>/dev/null | awk '$2 !~ /^Ready/ {print $1}' || true)"
-      if [ -z "$not_ready" ]; then
-        if [ -z "$expected_node" ] || "${KCTL[@]}" get node "$expected_node" >/dev/null 2>&1; then
-          return 0
+      local nodes_out not_ready
+      if nodes_out="$("${KCTL[@]}" get nodes --no-headers 2>/dev/null)" && [ -n "$nodes_out" ]; then
+        not_ready="$(printf '%s\n' "$nodes_out" | awk '$2 !~ /^Ready/ {print $1}')"
+        if [ -z "$not_ready" ]; then
+          if [ -z "$expected_node" ] || "${KCTL[@]}" get node "$expected_node" >/dev/null 2>&1; then
+            return 0
+          fi
+          echo "  Waiting for node $expected_node to register..."
+        else
+          echo "  Waiting for nodes to become Ready: $not_ready"
         fi
-        echo "  Waiting for node $expected_node to register..."
       else
-        echo "  Waiting for nodes to become Ready: $not_ready"
+        echo "  Waiting for kubectl get nodes..."
       fi
     else
       echo "  Waiting for Kubernetes API /readyz..."
@@ -366,6 +442,77 @@ evict_longhorn_node() {
   done
 }
 
+collect_replace_targets() {
+  local role="$1"
+  local target="$2"
+  local mod_prefix="" node_key="" raw_key="" cand prefix_cand line
+
+  node_key="$(extract_quoted_node_key "$target")"
+  raw_key="$(extract_raw_node_key "$target")"
+
+  if [ "$role" = "agent" ]; then
+    mod_prefix="${target%%module.agents\[*}"
+    # Target the entire host module instance so registries, kubelet_config,
+    # zram, ssh_authorized_keys, ssh_port_reconcile, extra_networks, and RDNS
+    # converge on the replacement server.
+    printf '%s\n' "${mod_prefix}module.agents[${node_key}]"
+    for cand in \
+      "${mod_prefix}terraform_data.tailscale_agents[${node_key}]" \
+      "${mod_prefix}terraform_data.agent_config[${node_key}]" \
+      "${mod_prefix}terraform_data.k3s_agent_kube_proxy_reconcile[${node_key}]" \
+      "${mod_prefix}terraform_data.agents[${node_key}]" \
+      "${mod_prefix}terraform_data.agent_os_update_services[${node_key}]" \
+      "${mod_prefix}hcloud_volume.longhorn_volume[${node_key}]" \
+      "${mod_prefix}terraform_data.configure_longhorn_volume[${node_key}]" \
+      "${mod_prefix}hcloud_floating_ip_assignment.agents[${node_key}]" \
+      "${mod_prefix}terraform_data.configure_floating_ip[${node_key}]" \
+      "${mod_prefix}terraform_data.nat_router_agent_route_reconcile[${node_key}]" \
+      "${mod_prefix}terraform_data.agent_drain_on_destroy[${node_key}]"; do
+      if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
+        printf '%s\n' "$cand"
+      fi
+    done
+    for prefix_cand in \
+      "${mod_prefix}hcloud_volume.attached_agent_volume[\"${raw_key}-" \
+      "${mod_prefix}terraform_data.configure_attached_agent_volume[\"${raw_key}-"; do
+      while IFS= read -r line; do
+        case "$line" in
+          "${prefix_cand}"*) printf '%s\n' "$line" ;;
+        esac
+      done <<< "$STATE_LIST"
+    done
+  else
+    mod_prefix="${target%%module.control_planes\[*}"
+    printf '%s\n' "${mod_prefix}module.control_planes[${node_key}]"
+    for cand in \
+      "${mod_prefix}terraform_data.tailscale_control_planes[${node_key}]" \
+      "${mod_prefix}terraform_data.control_plane_config[${node_key}]" \
+      "${mod_prefix}terraform_data.control_plane_config_rke2[${node_key}]" \
+      "${mod_prefix}terraform_data.audit_policy[${node_key}]" \
+      "${mod_prefix}terraform_data.authentication_config[${node_key}]" \
+      "${mod_prefix}terraform_data.control_planes[${node_key}]" \
+      "${mod_prefix}terraform_data.control_planes_rke2[${node_key}]" \
+      "${mod_prefix}terraform_data.k3s_control_plane_kube_proxy_verify[${node_key}]" \
+      "${mod_prefix}terraform_data.control_plane_os_update_services[${node_key}]" \
+      "${mod_prefix}hcloud_floating_ip_assignment.control_planes[${node_key}]" \
+      "${mod_prefix}terraform_data.configure_control_plane_floating_ip[${node_key}]" \
+      "${mod_prefix}terraform_data.nat_router_cp_route_reconcile[${node_key}]"; do
+      if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
+        printf '%s\n' "$cand"
+      fi
+    done
+    for prefix_cand in \
+      "${mod_prefix}hcloud_volume.attached_control_plane_volume[\"${raw_key}-" \
+      "${mod_prefix}terraform_data.configure_attached_control_plane_volume[\"${raw_key}-"; do
+      while IFS= read -r line; do
+        case "$line" in
+          "${prefix_cand}"*) printf '%s\n' "$line" ;;
+        esac
+      done <<< "$STATE_LIST"
+    done
+  fi
+}
+
 roll_single_node() {
   local role="$1"
   local target="$2"
@@ -373,9 +520,8 @@ roll_single_node() {
   node_name="$(extract_server_field "$target" "name")"
   [ -n "$node_name" ] || { echo "ERROR: Could not read node name for $target." >&2; return 1; }
 
-  if [ "$role" = "control-plane" ] && [ "$FORCE_REPLACE" = "true" ] && [ "${#ALL_CP_TARGETS[@]}" -le 1 ]; then
-    echo "ERROR: Refusing to --replace the sole control-plane server ($node_name); replacing it would destroy etcd state." >&2
-    return 1
+  if [ "$role" = "control-plane" ] && [ "$FORCE_REPLACE" = "true" ]; then
+    validate_cp_replace_safety "$target" "$node_name"
   fi
 
   echo ""
@@ -400,42 +546,10 @@ roll_single_node() {
     echo "Deleting stale Kubernetes node object $node_name prior to replacement..."
     "${KCTL[@]}" delete node "$node_name" --ignore-not-found=true
     apply_args+=("-replace=$target")
-    apply_args+=("-target=$target")
-
-    # Include per-node bootstrap/reattachment resources so the replacement node
-    # finishes joining Kubernetes before wait_cluster_healthy checks it.
-    local mod_prefix="" node_key="" cand
-    if [ "$role" = "agent" ]; then
-      mod_prefix="${target%%module.agents\[*}"
-      node_key="${target#*module.agents\[}"
-      node_key="${node_key%%\].hcloud_server.server}"
-      for cand in \
-        "${mod_prefix}terraform_data.tailscale_agents[${node_key}]" \
-        "${mod_prefix}terraform_data.agent_config[${node_key}]" \
-        "${mod_prefix}terraform_data.agents[${node_key}]" \
-        "${mod_prefix}hcloud_volume.longhorn_volume[${node_key}]" \
-        "${mod_prefix}terraform_data.configure_longhorn_volume[${node_key}]" \
-        "${mod_prefix}terraform_data.agent_os_update_services[${node_key}]"; do
-        if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
-          apply_args+=("-target=$cand")
-        fi
-      done
-    else
-      mod_prefix="${target%%module.control_planes\[*}"
-      node_key="${target#*module.control_planes\[}"
-      node_key="${node_key%%\].hcloud_server.server}"
-      for cand in \
-        "${mod_prefix}terraform_data.tailscale_control_planes[${node_key}]" \
-        "${mod_prefix}terraform_data.control_plane_config[${node_key}]" \
-        "${mod_prefix}terraform_data.control_plane_config_rke2[${node_key}]" \
-        "${mod_prefix}terraform_data.control_planes[${node_key}]" \
-        "${mod_prefix}terraform_data.control_planes_rke2[${node_key}]" \
-        "${mod_prefix}terraform_data.control_plane_os_update_services[${node_key}]"; do
-        if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
-          apply_args+=("-target=$cand")
-        fi
-      done
-    fi
+    local dep_target
+    while IFS= read -r dep_target; do
+      [ -n "$dep_target" ] && apply_args+=("-target=$dep_target")
+    done < <(collect_replace_targets "$role" "$target")
   else
     apply_args+=("-target=$target")
   fi
@@ -446,9 +560,13 @@ roll_single_node() {
   post_name="$(extract_server_field "$target" "name" || echo "$node_name")"
   wait_cluster_healthy "$post_name"
 
-  if [ "$post_name" = "$node_name" ] && [ "$FORCE_REPLACE" != "true" ]; then
-    echo "Uncordoning $post_name..."
-    "${KCTL[@]}" uncordon "$post_name"
+  if [ "$post_name" = "$node_name" ]; then
+    if [ "$FORCE_REPLACE" != "true" ]; then
+      echo "Uncordoning $post_name..."
+      "${KCTL[@]}" uncordon "$post_name"
+    fi
+    # Re-enable Longhorn scheduling whenever the same node name returns
+    # (both in-place resize and --replace with append_random_suffix = false).
     if [ "$role" = "agent" ] && [ "$EVICT_LONGHORN" = "true" ] && \
        "${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$post_name" >/dev/null 2>&1; then
       echo "Re-enabling Longhorn scheduling on $post_name..."
