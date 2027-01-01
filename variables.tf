@@ -1000,6 +1000,7 @@ variable "control_plane_nodepools" {
     hcloud_labels         = optional(map(string), {})
     taints                = list(string)
     delete_protection     = optional(bool, false)
+    disable_longhorn_v2   = optional(bool, null)
     count                 = optional(number, null)
     append_random_suffix  = optional(bool, true)
     swap_size             = optional(string, "")
@@ -1039,6 +1040,7 @@ variable "control_plane_nodepools" {
       hcloud_labels         = optional(map(string), {})
       taints                = optional(list(string))
       delete_protection     = optional(bool, null)
+      disable_longhorn_v2   = optional(bool, null)
       append_random_suffix  = optional(bool)
       swap_size             = optional(string, "")
       zram_size             = optional(string, "")
@@ -1322,6 +1324,7 @@ variable "agent_nodepools" {
     taints                = list(string)
     longhorn_volume_size  = optional(number)
     longhorn_mount_path   = optional(string, "/var/longhorn")
+    disable_longhorn_v2   = optional(bool, false)
     delete_protection     = optional(bool, false)
     append_random_suffix  = optional(bool, true)
     swap_size             = optional(string, "")
@@ -1369,6 +1372,7 @@ variable "agent_nodepools" {
       taints                    = optional(list(string))
       longhorn_volume_size      = optional(number)
       longhorn_mount_path       = optional(string, null)
+      disable_longhorn_v2       = optional(bool, null)
       delete_protection         = optional(bool, null)
       append_random_suffix      = optional(bool)
       swap_size                 = optional(string, "")
@@ -1938,10 +1942,11 @@ variable "autoscaler_nodepools" {
       value  = string
       effect = string
     })), [])
-    swap_size         = optional(string, "")
-    zram_size         = optional(string, "")
-    extra_write_files = optional(list(any), [])
-    extra_runcmd      = optional(list(any), [])
+    swap_size           = optional(string, "")
+    zram_size           = optional(string, "")
+    disable_longhorn_v2 = optional(bool, false)
+    extra_write_files   = optional(list(any), [])
+    extra_runcmd        = optional(list(any), [])
   }))
   default = []
 
@@ -2901,6 +2906,49 @@ variable "longhorn_replica_count" {
     condition     = var.longhorn_replica_count > 0
     error_message = "Number of longhorn replicas can't be below 1."
   }
+}
+
+variable "longhorn_data_engine" {
+  type        = string
+  default     = "v1"
+  nullable    = false
+  description = "Longhorn data engine mode: \"v1\" (default classic filesystem engine), \"v2\" (SPDK userspace block data engine), or \"both\" (run V1 and V2 side by side)."
+
+  validation {
+    condition     = contains(["v1", "v2", "both"], var.longhorn_data_engine)
+    error_message = "longhorn_data_engine must be one of \"v1\", \"v2\", or \"both\"."
+  }
+}
+
+variable "longhorn_v2_hugepages_2mi" {
+  type        = number
+  default     = 1024
+  nullable    = false
+  description = "Number of 2MiB hugepages reserved on Longhorn V2-enabled nodes (default 1024 = 2048 MiB, Longhorn's documented SPDK minimum). Applied via cloud-init before kubelet starts and reflected in defaultSettings.dataEngineMemorySize."
+
+  validation {
+    condition     = var.longhorn_v2_hugepages_2mi >= 1024 && var.longhorn_v2_hugepages_2mi <= 65536 && floor(var.longhorn_v2_hugepages_2mi) == var.longhorn_v2_hugepages_2mi
+    error_message = "longhorn_v2_hugepages_2mi must be an integer between 1024 (2 GiB) and 65536 (128 GiB)."
+  }
+}
+
+variable "longhorn_v2_cpu_mask" {
+  type        = string
+  default     = "0x3"
+  nullable    = false
+  description = "Hexadecimal CPU bitmask for Longhorn V2 SPDK reactor threads (defaultSettings.dataEngineCPUMask). Defaults to \"0x3\" (2 CPU cores)."
+
+  validation {
+    condition     = can(regex("^0x[0-9a-fA-F]+$", var.longhorn_v2_cpu_mask)) && !can(regex("^0x0+$", var.longhorn_v2_cpu_mask))
+    error_message = "longhorn_v2_cpu_mask must be a non-zero hexadecimal CPU bitmask such as \"0x3\" or \"0xf\"."
+  }
+}
+
+variable "longhorn_v2_interrupt_mode" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Enable Longhorn V2 SPDK interrupt mode (defaultSettings.dataEngineInterruptModeEnabled) so SPDK avoids 100% idle CPU busy-polling on shared/virtualized vCPUs."
 }
 
 variable "longhorn_values" {

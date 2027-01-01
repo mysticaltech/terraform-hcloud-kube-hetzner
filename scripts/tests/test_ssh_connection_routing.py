@@ -181,7 +181,7 @@ def host_cases():
 
 def check_consumers(repo):
     paths = {
-        "agents.tf": ("local.agent_ips[", "self.input.ssh_host"),
+        "agents.tf": ("local.agent_ips[", "self.input.ssh_host", "local.first_control_plane_ip"),
         "control_planes.tf": "local.control_plane_ips[",
         "init.tf": ("local.first_control_plane_ip", "self.input.ssh_host"),
         "autoscaler-agents.tf": ("local.first_control_plane_ip", "local.tailscale_use_tailnet_for_terraform"),
@@ -212,7 +212,7 @@ def check_consumers(repo):
                      (repo / "init.tf").read_text())
     assert "local.first_control_plane_ip" in (repo / "kubeconfig.tf").read_text()
     assert "local.first_control_plane_ip" in (repo / "kustomization_user.tf").read_text()
-    assert count == 51, f"Review new/removed connection blocks: {count}"
+    assert count == 52, f"Review new/removed connection blocks: {count}"
     print(f"PASS source contract: {count} connection consumers; NAT/Robot routes remain independent")
 
 

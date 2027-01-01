@@ -74,8 +74,8 @@ module "agents" {
   audit_policy_config           = ""
   audit_policy_update_script    = ""
   cloudinit_runcmd_common       = local.cloudinit_runcmd_common
-  cloudinit_write_files_extra   = concat(each.value.extra_write_files, local.node_annotation_write_files_by_scope["agent:${each.key}"])
-  cloudinit_runcmd_extra        = concat(local.tailscale_cloud_init_bootstrap_enabled ? [local.tailscale_bootstrap_script_static_agent_by_node[each.key]] : [], each.value.extra_runcmd, length(each.value.annotations) == 0 ? [] : local.node_annotations_enable_runcmd)
+  cloudinit_write_files_extra   = concat(each.value.extra_write_files, local.node_annotation_write_files_by_scope["agent:${each.key}"], local.longhorn_v2_write_files_by_scope["agent:${each.key}"])
+  cloudinit_runcmd_extra        = concat(local.tailscale_cloud_init_bootstrap_enabled ? [local.tailscale_bootstrap_script_static_agent_by_node[each.key]] : [], each.value.extra_runcmd, length(each.value.annotations) == 0 ? [] : local.node_annotations_enable_runcmd, local.longhorn_v2_runcmd_by_scope["agent:${each.key}"])
   swap_size                     = each.value.swap_size
   zram_size                     = each.value.zram_size
   keep_disk_size                = coalesce(each.value.keep_disk, var.keep_disk_agent_nodes)
@@ -237,6 +237,39 @@ locals {
       }
     }
   ]...)
+
+  longhorn_v2_block_disks = merge(
+    {
+      for k, v in local.agent_nodes :
+      "longhorn-${k}" => {
+        role       = "agent"
+        node_key   = k
+        source     = "longhorn_volume"
+        source_key = k
+      }
+      if var.enable_longhorn && var.longhorn_data_engine == "v2" && !v.disable_longhorn_v2 && v.longhorn_volume_size >= 10 && v.longhorn_volume_size <= 10240
+    },
+    {
+      for k, v in local.attached_agent_volumes :
+      "attached-agent-${k}" => {
+        role       = "agent"
+        node_key   = v.node_key
+        source     = "attached_agent_volume"
+        source_key = k
+      }
+      if var.enable_longhorn && local.longhorn_v2_enabled && !local.agent_nodes[v.node_key].disable_longhorn_v2 && !v.format && try(v.labels["kube-hetzner/longhorn-v2-disk"], "") == "true"
+    },
+    {
+      for k, v in local.attached_control_plane_volumes :
+      "attached-cp-${k}" => {
+        role       = "control_plane"
+        node_key   = v.node_key
+        source     = "attached_control_plane_volume"
+        source_key = k
+      }
+      if var.enable_longhorn && local.longhorn_v2_enabled && !local.control_plane_nodes[v.node_key].disable_longhorn_v2 && !v.format && try(v.labels["kube-hetzner/longhorn-v2-disk"], "") == "true"
+    },
+  )
 }
 
 resource "terraform_data" "agent_config" {
@@ -439,13 +472,13 @@ resource "hcloud_volume" "longhorn_volume" {
   name              = "${var.cluster_name}-longhorn-${module.agents[each.key].name}"
   size              = local.agent_nodes[each.key].longhorn_volume_size
   server_id         = module.agents[each.key].id
-  automount         = true
-  format            = var.longhorn_fstype
+  automount         = var.longhorn_data_engine == "v2" && !each.value.disable_longhorn_v2 ? false : true
+  format            = var.longhorn_data_engine == "v2" && !each.value.disable_longhorn_v2 ? null : var.longhorn_fstype
   delete_protection = var.enable_delete_protection.volume
 }
 
 resource "terraform_data" "configure_longhorn_volume" {
-  for_each = { for k, v in local.agent_nodes : k => v if((v.longhorn_volume_size >= 10) && (v.longhorn_volume_size <= 10240) && var.enable_longhorn) }
+  for_each = { for k, v in local.agent_nodes : k => v if((v.longhorn_volume_size >= 10) && (v.longhorn_volume_size <= 10240) && var.enable_longhorn && !(var.longhorn_data_engine == "v2" && !v.disable_longhorn_v2)) }
 
   triggers_replace = {
     agent_id             = module.agents[each.key].id
@@ -624,6 +657,56 @@ resource "terraform_data" "configure_attached_agent_volume" {
   depends_on = [
     hcloud_volume.attached_agent_volume,
     terraform_data.tailscale_agents
+  ]
+}
+
+# Registers raw unformatted Hetzner volumes as Longhorn V2 SPDK block disks on
+# the owning nodes.longhorn.io CR (#2310). Empty when longhorn_data_engine = "v1".
+resource "terraform_data" "configure_longhorn_v2_disk" {
+  for_each = local.longhorn_v2_block_disks
+
+  triggers_replace = {
+    node_id            = each.value.role == "control_plane" ? module.control_planes[each.value.node_key].id : module.agents[each.value.node_key].id
+    node_name          = each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name
+    volume_id          = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)
+    linux_device       = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device)
+    longhorn_namespace = var.longhorn_namespace
+    data_engine        = var.longhorn_data_engine
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.first_control_plane_ip
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      join("\n", [
+        "NODE_NAME='${replace(each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name, "'", "'\\''")}'",
+        "DISK_NAME='kh-v2-${replace(tostring(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)), "'", "'\\''")}'",
+        "DISK_PATH='${replace(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device), "'", "'\\''")}'",
+        "LONGHORN_NS='${replace(var.longhorn_namespace, "'", "'\\''")}'",
+        "KUBECTL='${replace(local.kubectl_cli, "'", "'\\''")}'",
+        local.longhorn_v2_disk_register_script,
+      ])
+    ]
+  }
+
+  depends_on = [
+    terraform_data.post_install_readiness,
+    terraform_data.rke2_post_install_readiness,
+    terraform_data.agents,
+    hcloud_volume.longhorn_volume,
+    hcloud_volume.attached_agent_volume,
+    hcloud_volume.attached_control_plane_volume,
   ]
 }
 
@@ -830,6 +913,7 @@ resource "terraform_data" "agent_drain_on_destroy" {
     terraform_data.agents,
     hcloud_volume.longhorn_volume,
     terraform_data.configure_longhorn_volume,
+    terraform_data.configure_longhorn_v2_disk,
     hcloud_volume.attached_agent_volume,
     terraform_data.configure_attached_agent_volume,
     hcloud_floating_ip_assignment.agents,

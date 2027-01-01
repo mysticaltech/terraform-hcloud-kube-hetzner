@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import gzip
 import json
 import os
@@ -1260,8 +1261,12 @@ def base_render_vars() -> dict[str, Any]:
         "load_balancer_hostname": "",
         "load_balancer_location": "nbg1",
         "load_balancer_type": "lb11",
+        "longhorn_data_engine": "v1",
         "longhorn_fstype": "ext4",
         "longhorn_replica_count": 1,
+        "longhorn_v2_cpu_mask": "0x3",
+        "longhorn_v2_hugepages_2mi": 1024,
+        "longhorn_v2_interrupt_mode": True,
         "nat_router": {"extra_runcmd": ["echo render-harness"]},
         "rancher_bootstrap_password": "",
         "rancher_hostname": "",
@@ -1316,6 +1321,7 @@ def base_render_vars() -> dict[str, Any]:
         "kubectl_cli": "kubectl",
         "kured_reboot_sentinel_host": "/var/run/reboot-required",
         "load_balancer_name": "render-harness-nginx",
+        "longhorn_v2_enabled": False,
         "multinetwork_overlay_enabled": False,
         "multinetwork_transport_ipv4_enabled": False,
         "multinetwork_transport_ipv6_enabled": False,
@@ -3859,6 +3865,311 @@ resource "terraform_data" "agent_drain_on_destroy" {{
     )
 
 
+def assert_leap_immutable_contract(scratch: TerraformScratch) -> None:
+    """Verify Leap 16.1 Immutable SELinux cloud-init parity and selector wiring (#2316)."""
+
+    label = "Leap 16.1 Immutable OS support (#2316)"
+    data_source = (REPO_ROOT / "data.tf").read_text(encoding="utf-8")
+    autoscaler_source = (REPO_ROOT / "autoscaler-agents.tf").read_text(encoding="utf-8")
+    for fragment in (
+        'data "hcloud_image" "leap_immutable_x86_snapshot"',
+        'data "hcloud_image" "leap_immutable_arm_snapshot"',
+        'leap-immutable-snapshot=yes,kube-hetzner/os=leap-immutable,kube-hetzner/k8s-distro=${local.kubernetes_distribution}',
+    ):
+        if fragment not in data_source:
+            fail(label, f"data.tf missing Leap Immutable lookup fragment: {fragment}")
+    if 'for os in ["microos", "leapmicro", "leap-immutable"]' not in autoscaler_source:
+        fail(label, "autoscaler-agents.tf missing leap-immutable in autoscaler_snapshot_selector")
+
+    host_tpl = REPO_ROOT / "modules/host/templates/cloudinit.yaml.tpl"
+    autoscaler_tpl = REPO_ROOT / "templates/autoscaler-cloudinit.yaml.tpl"
+    leap_vars = copy.deepcopy(base_render_vars())
+    leap_vars["os"] = "leap-immutable"
+    with tempfile.TemporaryDirectory(prefix="kh-leap-immutable-") as directory:
+        leap_scratch = TerraformScratch(Path(directory), leap_vars)
+        host_doc = leap_scratch.render_string(host_tpl)
+        autoscaler_doc = leap_scratch.render_string(autoscaler_tpl)
+        for doc_name, tpl, doc in (
+            ("host cloud-init", host_tpl, host_doc),
+            ("autoscaler cloud-init", autoscaler_tpl, autoscaler_doc),
+        ):
+            parsed = leap_scratch.render_yaml(tpl)
+            if not isinstance(parsed, dict):
+                fail(label, f"{doc_name} did not parse as YAML mapping")
+            for required in (
+                "/usr/local/bin/apply-k8s-selinux-policy.sh",
+                "/etc/systemd/system/k8s-selinux-policy.service",
+                "systemctl start k8s-selinux-policy.service",
+            ):
+                if required not in doc:
+                    fail(label, f"{doc_name} for leap-immutable missing {required!r}")
+
+    print_pass(
+        label,
+        "count-gated snapshot lookups, autoscaler selector, and static/autoscaler SELinux cloud-init parity verified",
+    )
+
+
+def assert_longhorn_v2_data_engine_contract(scratch: TerraformScratch) -> None:
+    """Verify Longhorn V2 SPDK Helm values, StorageClass, disk registration, and validations (#2310)."""
+
+    label = "Longhorn V2 SPDK data engine (#2310)"
+    longhorn_values_tpl = scratch.write_template(
+        "longhorn_values_v2_check",
+        extract_heredoc("longhorn_values_default"),
+    )
+    longhorn_manifest_tpl = REPO_ROOT / "templates/longhorn.yaml.tpl"
+
+    # 1. Default V1 mode must stay 100% free of V2 settings and StorageClass.
+    v1_values = scratch.render_yaml(longhorn_values_tpl)
+    for forbidden in (
+        "v1DataEngine",
+        "v2DataEngine",
+        "dataEngineHugepageEnabled",
+        "dataEngineMemorySize",
+        "dataEngineInterruptModeEnabled",
+        "dataEngineCPUMask",
+    ):
+        if forbidden in v1_values.get("defaultSettings", {}):
+            fail(label, f"default v1 mode leaked V2 setting {forbidden}")
+    if "dataEngine" in v1_values.get("persistence", {}):
+        fail(label, "default v1 mode leaked persistence.dataEngine")
+
+    v1_manifest_vars = {
+        "longhorn_namespace": "longhorn-system",
+        "longhorn_repository": "https://charts.longhorn.io",
+        "version": "v1.12.0",
+        "bootstrap": False,
+        "values": "defaultSettings: {}",
+        "longhorn_v2_enabled": False,
+        "longhorn_replica_count": 3,
+        "longhorn_fstype": "ext4",
+    }
+    with tempfile.TemporaryDirectory(prefix="kh-longhorn-v2-") as directory:
+        root = Path(directory)
+        m_v1_dir = root / "m-v1"
+        m_v1_dir.mkdir()
+        v1_manifest = TerraformScratch(m_v1_dir, v1_manifest_vars).render_string(longhorn_manifest_tpl)
+        if "StorageClass" in v1_manifest or "longhorn-v2" in v1_manifest:
+            fail(label, "default v1 mode must not emit longhorn-v2 StorageClass")
+
+        # 2. V2 and "both" modes emit valid YAML with Longhorn DataEngineSpecific JSON maps.
+        for mode, expect_v1, expect_sc_default_v2 in (("v2", False, True), ("both", True, False)):
+            v2_vars = copy.deepcopy(base_render_vars())
+            v2_vars["var"]["longhorn_data_engine"] = mode
+            v2_vars["var"]["longhorn_v2_hugepages_2mi"] = 2048
+            v2_vars["var"]["longhorn_v2_cpu_mask"] = "0xf"
+            v2_vars["var"]["longhorn_v2_interrupt_mode"] = True
+            v2_vars["local"]["longhorn_v2_enabled"] = True
+            vals_dir = root / f"vals-{mode}"
+            vals_dir.mkdir()
+            v2_scratch = TerraformScratch(vals_dir, v2_vars)
+            decoded = v2_scratch.render_yaml(longhorn_values_tpl)
+            ds = decoded["defaultSettings"]
+            if ds.get("v1DataEngine") is not expect_v1 or ds.get("v2DataEngine") is not True:
+                fail(label, f"mode={mode} wrong v1/v2 flags: {ds!r}")
+            for key, expected_val in (
+                ("dataEngineHugepageEnabled", {"v2": "true"}),
+                ("dataEngineMemorySize", {"v2": "4096"}),
+                ("dataEngineInterruptModeEnabled", {"v2": "true"}),
+                ("dataEngineCPUMask", {"v2": "0xf"}),
+            ):
+                if json.loads(ds.get(key, "")) != expected_val:
+                    fail(label, f"mode={mode} wrong {key}: {ds.get(key)!r}")
+            if expect_sc_default_v2:
+                if decoded["persistence"].get("dataEngine") != "v2":
+                    fail(label, f"mode=v2 must set persistence.dataEngine=v2: {decoded['persistence']!r}")
+            elif "dataEngine" in decoded["persistence"]:
+                fail(label, f"mode=both must keep default StorageClass on v1: {decoded['persistence']!r}")
+
+        m_v2_dir = root / "m-v2"
+        m_v2_dir.mkdir()
+        v2_manifest = TerraformScratch(
+            m_v2_dir,
+            v1_manifest_vars | {"version": "v1.12.2", "longhorn_v2_enabled": True, "longhorn_replica_count": 2},
+        ).render_string(longhorn_manifest_tpl)
+        for required in (
+            "kind: StorageClass",
+            "name: longhorn-v2",
+            "provisioner: driver.longhorn.io",
+            'dataEngine: "v2"',
+            'numberOfReplicas: "2"',
+            'fsType: "ext4"',
+        ):
+            if required not in v2_manifest:
+                fail(label, f"v2 longhorn.yaml missing {required!r}")
+
+        # 3. Validate bash syntax + mocked execution of longhorn_v2_disk_register_script.
+        register_script = extract_heredoc("longhorn_v2_disk_register_script").replace("$${KCTL[@]}", "${KCTL[@]}")
+        register_script = register_script.replace("$${rc:-0}", "${rc:-0}")
+        syntax = subprocess.run(["bash", "-n"], input=register_script, text=True, capture_output=True)
+        if syntax.returncode != 0:
+            fail(label, f"bash -n failed on longhorn_v2_disk_register_script: {syntax.stderr}")
+
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        (fake_bin / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fake_bin / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fake_bin / "kubectl").write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "${KH_LOG:?}"
+mode="${KH_MODE:?}"
+state="${KH_STATE:?}"
+n="$(cat "$state" 2>/dev/null || echo 0)"
+n=$((n + 1))
+echo "$n" > "$state"
+case "$*" in
+  *" get nodes.longhorn.io "*" -o jsonpath="*".spec.disks['"*)
+    echo ""
+    ;;
+  *" get nodes.longhorn.io "*" -o jsonpath="*"{range .spec.disks.*}"*)
+    if [ "$mode" = "custom" ]; then
+      echo "/dev/disk/by-id/scsi-0HC_Volume_42"
+    fi
+    ;;
+  *" get nodes.longhorn.io "*" -o jsonpath="*"Ready"*)
+    echo "True"
+    ;;
+  *" get nodes.longhorn.io "*" -o jsonpath="*"Schedulable"*)
+    echo "True"
+    ;;
+  *" get nodes.longhorn.io "*)
+    if [ "$mode" = "happy" ] && [ "$n" -eq 1 ]; then
+      exit 1
+    fi
+    echo "node-ok"
+    ;;
+  *" patch nodes.longhorn.io "*)
+    echo "patched"
+    ;;
+  *)
+    echo "unexpected kubectl call: $*" >&2
+    exit 99
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        for path in fake_bin.iterdir():
+            path.chmod(0o755)
+
+        sim_script = register_script.replace("/var/lock/kube-hetzner-longhorn-v2-disk.lock", str(root / "disk.lock"))
+        base_env = os.environ.copy() | {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
+
+        # 3a. Happy path: retries get node, applies block/auto patch, verifies Ready+Schedulable.
+        happy_log = root / "happy.log"
+        res = subprocess.run(
+            ["bash", "-c", sim_script],
+            env=base_env | {
+                "KH_MODE": "happy",
+                "KH_LOG": str(happy_log),
+                "KH_STATE": str(root / "happy.state"),
+                "NODE_NAME": "agent-0",
+                "DISK_NAME": "kh-v2-42",
+                "DISK_PATH": "/dev/disk/by-id/scsi-0HC_Volume_42",
+                "LONGHORN_NS": "longhorn-system",
+                "KUBECTL": "kubectl",
+            },
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            fail(label, f"happy disk registration failed: {res.stdout}{res.stderr}")
+        happy_calls = happy_log.read_text(encoding="utf-8")
+        if '"diskType":"block","diskDriver":"auto","path":"/dev/disk/by-id/scsi-0HC_Volume_42"' not in happy_calls:
+            fail(label, f"happy disk registration missed expected merge patch: {happy_calls!r}")
+
+        # 3b. Custom existing disk path must skip duplicate patch.
+        custom_log = root / "custom.log"
+        res = subprocess.run(
+            ["bash", "-c", sim_script],
+            env=base_env | {
+                "KH_MODE": "custom",
+                "KH_LOG": str(custom_log),
+                "KH_STATE": str(root / "custom.state"),
+                "NODE_NAME": "agent-0",
+                "DISK_NAME": "kh-v2-42",
+                "DISK_PATH": "/dev/disk/by-id/scsi-0HC_Volume_42",
+                "LONGHORN_NS": "longhorn-system",
+                "KUBECTL": "kubectl",
+            },
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode != 0 or " patch nodes.longhorn.io " in custom_log.read_text(encoding="utf-8"):
+            fail(label, f"existing custom disk path was not skipped cleanly: rc={res.returncode}")
+
+        # 3c. Reject unsafe disk names or non-/dev/ paths fail-closed.
+        for bad_name, bad_path in (("BAD_NAME", "/dev/sdb"), ("kh-v2-1", "/tmp/evil")):
+            bad_res = subprocess.run(
+                ["bash", "-c", sim_script],
+                env=base_env | {
+                    "KH_MODE": "happy",
+                    "KH_LOG": str(root / "bad.log"),
+                    "KH_STATE": str(root / "bad.state"),
+                    "NODE_NAME": "agent-0",
+                    "DISK_NAME": bad_name,
+                    "DISK_PATH": bad_path,
+                    "LONGHORN_NS": "longhorn-system",
+                    "KUBECTL": "kubectl",
+                },
+                text=True,
+                capture_output=True,
+            )
+            if bad_res.returncode == 0:
+                fail(label, f"register script accepted invalid input {bad_name!r} / {bad_path!r}")
+
+        # 4. Variable validation negative tests (provider-free).
+        variables_text = VARIABLES_TF.read_text(encoding="utf-8")
+        extracted_vars = []
+        for var_name in (
+            "longhorn_data_engine",
+            "longhorn_v2_hugepages_2mi",
+            "longhorn_v2_cpu_mask",
+            "longhorn_v2_interrupt_mode",
+        ):
+            start = variables_text.index(f'variable "{var_name}"')
+            depth = 0
+            end = start
+            for idx in range(start, len(variables_text)):
+                ch = variables_text[idx]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = idx + 1
+                        break
+            extracted_vars.append(variables_text[start:end])
+
+        val_dir = root / "var-val"
+        val_dir.mkdir()
+        (val_dir / "main.tf").write_text("\n\n".join(extracted_vars) + "\n", encoding="utf-8")
+        tf_env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "TMPDIR"}}
+        tf_env.update(TF_CLI_CONFIG_FILE="/dev/null", TF_IN_AUTOMATION="1")
+        subprocess.run(["terraform", "init", "-input=false", "-no-color"], cwd=val_dir, env=tf_env, check=True, capture_output=True)
+        for bad_var, expected_msg in (
+            ("longhorn_data_engine=v3", 'one of "v1", "v2", or "both"'),
+            ("longhorn_v2_hugepages_2mi=512", "integer between 1024"),
+            ("longhorn_v2_hugepages_2mi=1024.5", "integer between 1024"),
+            ("longhorn_v2_cpu_mask=0x0", "non-zero hexadecimal CPU bitmask"),
+            ("longhorn_v2_cpu_mask=3", "non-zero hexadecimal CPU bitmask"),
+        ):
+            bad_plan = subprocess.run(
+                ["terraform", "plan", "-input=false", "-no-color", f"-var={bad_var}"],
+                cwd=val_dir, env=tf_env, text=True, capture_output=True,
+            )
+            normalized_err = " ".join((bad_plan.stdout + bad_plan.stderr).split())
+            if bad_plan.returncode == 0 or expected_msg not in normalized_err:
+                fail(label, f"variable validation failed to reject {bad_var}: {normalized_err}")
+
+    print_pass(
+        label,
+        "V1 zero-diff, V2/both Helm multiTypeSetting JSON, longhorn-v2 StorageClass, mock disk registration, and variable negatives verified",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -3925,6 +4236,8 @@ def main() -> int:
         assert_k3s_kube_proxy_and_haproxy_trust_contract()
         assert_nat_router_staged_migration_contract()
         assert_agent_drain_on_destroy_contract()
+        assert_leap_immutable_contract(scratch)
+        assert_longhorn_v2_data_engine_contract(scratch)
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -371,13 +371,15 @@ EOT
     local.addon_version_inputs.calico == "latest" && var.cni_plugin == "calico" ? jsondecode(data.http.calico_release[0].response_body).tag_name : (local.addon_version_inputs.calico == "latest" ? null : local.addon_version_inputs.calico),
     local.addon_default_versions.calico
   )
-  traefik_version        = local.addon_version_inputs.traefik == "latest" ? "*" : coalesce(local.addon_version_inputs.traefik, local.addon_default_versions.traefik)
-  nginx_version          = local.addon_version_inputs.nginx == "latest" ? "*" : coalesce(local.addon_version_inputs.nginx, local.addon_default_versions.nginx)
-  haproxy_version        = local.addon_version_inputs.haproxy == "latest" ? "*" : coalesce(local.addon_version_inputs.haproxy, local.addon_default_versions.haproxy)
-  longhorn_version       = local.addon_version_inputs.longhorn == "latest" ? "*" : coalesce(local.addon_version_inputs.longhorn, local.addon_default_versions.longhorn)
-  csi_driver_smb_version = local.addon_version_inputs.csi_driver_smb == "latest" ? "*" : coalesce(local.addon_version_inputs.csi_driver_smb, local.addon_default_versions.csi_driver_smb)
-  cert_manager_version   = local.addon_version_inputs.cert_manager == "latest" ? "*" : coalesce(local.addon_version_inputs.cert_manager, local.addon_default_versions.cert_manager)
-  rancher_version        = local.addon_version_inputs.rancher == "latest" ? "*" : coalesce(local.addon_version_inputs.rancher, local.addon_default_versions.rancher)
+  traefik_version          = local.addon_version_inputs.traefik == "latest" ? "*" : coalesce(local.addon_version_inputs.traefik, local.addon_default_versions.traefik)
+  nginx_version            = local.addon_version_inputs.nginx == "latest" ? "*" : coalesce(local.addon_version_inputs.nginx, local.addon_default_versions.nginx)
+  haproxy_version          = local.addon_version_inputs.haproxy == "latest" ? "*" : coalesce(local.addon_version_inputs.haproxy, local.addon_default_versions.haproxy)
+  longhorn_v2_enabled      = var.longhorn_data_engine != "v1"
+  longhorn_default_version = local.longhorn_v2_enabled ? "v1.12.2" : local.addon_default_versions.longhorn
+  longhorn_version         = local.addon_version_inputs.longhorn == "latest" ? "*" : coalesce(local.addon_version_inputs.longhorn, local.longhorn_default_version)
+  csi_driver_smb_version   = local.addon_version_inputs.csi_driver_smb == "latest" ? "*" : coalesce(local.addon_version_inputs.csi_driver_smb, local.addon_default_versions.csi_driver_smb)
+  cert_manager_version     = local.addon_version_inputs.cert_manager == "latest" ? "*" : coalesce(local.addon_version_inputs.cert_manager, local.addon_default_versions.cert_manager)
+  rancher_version          = local.addon_version_inputs.rancher == "latest" ? "*" : coalesce(local.addon_version_inputs.rancher, local.addon_default_versions.rancher)
 
   # Charts before v40 use service.type. Newer charts and floating versions use service.spec.type.
   traefik_service_type_in_spec = try(tonumber(split(".", trimprefix(local.traefik_version, "v"))[0]) >= 40, true)
@@ -1114,7 +1116,8 @@ if ! command -v rpm >/dev/null 2>&1 || ! rpm -q rke2-selinux >/dev/null 2>&1 || 
 fi
 EOT
   ]
-  swap_node_label = ["node.kubernetes.io/server-swap=enabled"]
+  swap_node_label                 = ["node.kubernetes.io/server-swap=enabled"]
+  longhorn_v2_disabled_node_label = ["node.longhorn.io/disable-v2-data-engine=true"]
 
   # Initial channel installs are snapshots reviewed with this module release.
   # Future upstream channel movement must arrive through a module update instead
@@ -1457,6 +1460,11 @@ EOT
     server_type.name => server_type.memory
   }
 
+  hcloud_server_type_cores_by_name = {
+    for server_type in data.hcloud_server_types.all.server_types :
+    server_type.name => server_type.cores
+  }
+
   hcloud_server_type_memory_mi_by_name = {
     for server_type, memory_gb in local.hcloud_server_type_memory_gb_by_name :
     server_type => memory_gb * 1024
@@ -1484,13 +1492,14 @@ EOT
         nodepool_name : nodepool_obj.name,
         server_type : nodepool_obj.server_type,
         location : nodepool_obj.location,
-        labels : concat(local.default_control_plane_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], nodepool_obj.labels),
+        labels : concat(local.default_control_plane_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], local.longhorn_v2_enabled && coalesce(nodepool_obj.disable_longhorn_v2, !local.allow_scheduling_on_control_plane) && !contains(nodepool_obj.labels, "node.longhorn.io/disable-v2-data-engine=true") ? local.longhorn_v2_disabled_node_label : [], nodepool_obj.labels),
         annotations : nodepool_obj.annotations,
         hcloud_labels : nodepool_obj.hcloud_labels,
         taints : compact(concat(local.default_control_plane_taints, nodepool_obj.taints)),
         kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.control_plane_schema_default_kubelet_args) ? try(local.control_plane_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.control_plane_safe_fallback_kubelet_args) : nodepool_obj.kubelet_args,
         backups : nodepool_obj.backups,
         delete_protection : coalesce(nodepool_obj.delete_protection, false),
+        disable_longhorn_v2 : coalesce(nodepool_obj.disable_longhorn_v2, !local.allow_scheduling_on_control_plane),
         floating_ip : nodepool_obj.floating_ip,
         floating_ip_id : nodepool_obj.floating_ip_id,
         append_random_suffix : nodepool_obj.append_random_suffix,
@@ -1534,6 +1543,7 @@ EOT
           kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.control_plane_schema_default_kubelet_args) ? try(local.control_plane_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.control_plane_safe_fallback_kubelet_args) : nodepool_obj.kubelet_args,
           backups : nodepool_obj.backups,
           delete_protection : coalesce(nodepool_obj.delete_protection, false),
+          disable_longhorn_v2 : coalesce(nodepool_obj.disable_longhorn_v2, !local.allow_scheduling_on_control_plane),
           swap_size : nodepool_obj.swap_size,
           zram_size : nodepool_obj.zram_size,
           selinux : nodepool_obj.selinux,
@@ -1555,7 +1565,7 @@ EOT
         },
         { for key, value in node_obj : key => value if value != null },
         {
-          labels : concat(local.default_control_plane_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], nodepool_obj.labels, coalesce(node_obj.labels, [])),
+          labels : concat(local.default_control_plane_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], local.longhorn_v2_enabled && coalesce(node_obj.disable_longhorn_v2, nodepool_obj.disable_longhorn_v2, !local.allow_scheduling_on_control_plane) && !contains(concat(nodepool_obj.labels, coalesce(node_obj.labels, [])), "node.longhorn.io/disable-v2-data-engine=true") ? local.longhorn_v2_disabled_node_label : [], nodepool_obj.labels, coalesce(node_obj.labels, [])),
           annotations : merge(nodepool_obj.annotations, coalesce(node_obj.annotations, {})),
           hcloud_labels : merge(nodepool_obj.hcloud_labels, coalesce(node_obj.hcloud_labels, {})),
           taints : compact(concat(local.default_control_plane_taints, nodepool_obj.taints, coalesce(node_obj.taints, []))),
@@ -1594,7 +1604,7 @@ EOT
         floating_ip_id : lookup(nodepool_obj, "floating_ip_id", null),
         floating_ip_rdns : lookup(nodepool_obj, "floating_ip_rdns", false),
         location : nodepool_obj.location,
-        labels : concat(local.default_agent_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], nodepool_obj.labels),
+        labels : concat(local.default_agent_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], local.longhorn_v2_enabled && coalesce(nodepool_obj.disable_longhorn_v2, false) && !contains(nodepool_obj.labels, "node.longhorn.io/disable-v2-data-engine=true") ? local.longhorn_v2_disabled_node_label : [], nodepool_obj.labels),
         annotations : nodepool_obj.annotations,
         hcloud_labels : nodepool_obj.hcloud_labels,
         extra_firewall_ids : nodepool_obj.extra_firewall_ids,
@@ -1602,6 +1612,7 @@ EOT
         kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.agent_schema_default_kubelet_args) ? try(local.agent_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.agent_schema_default_kubelet_args) : nodepool_obj.kubelet_args,
         backups : lookup(nodepool_obj, "backups", false),
         delete_protection : coalesce(nodepool_obj.delete_protection, false),
+        disable_longhorn_v2 : coalesce(nodepool_obj.disable_longhorn_v2, false),
         append_random_suffix : nodepool_obj.append_random_suffix,
         swap_size : nodepool_obj.swap_size,
         zram_size : nodepool_obj.zram_size,
@@ -1649,6 +1660,7 @@ EOT
           kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.agent_schema_default_kubelet_args) ? try(local.agent_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.agent_schema_default_kubelet_args) : nodepool_obj.kubelet_args,
           backups : lookup(nodepool_obj, "backups", false),
           delete_protection : coalesce(nodepool_obj.delete_protection, false),
+          disable_longhorn_v2 : coalesce(nodepool_obj.disable_longhorn_v2, false),
           append_random_suffix : nodepool_obj.append_random_suffix,
           swap_size : nodepool_obj.swap_size,
           zram_size : nodepool_obj.zram_size,
@@ -1672,7 +1684,7 @@ EOT
         },
         { for key, value in node_obj : key => value if value != null },
         {
-          labels : concat(local.default_agent_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], nodepool_obj.labels, coalesce(node_obj.labels, [])),
+          labels : concat(local.default_agent_labels, nodepool_obj.swap_size != "" || nodepool_obj.zram_size != "" ? local.swap_node_label : [], local.longhorn_v2_enabled && coalesce(node_obj.disable_longhorn_v2, nodepool_obj.disable_longhorn_v2, false) && !contains(concat(nodepool_obj.labels, coalesce(node_obj.labels, [])), "node.longhorn.io/disable-v2-data-engine=true") ? local.longhorn_v2_disabled_node_label : [], nodepool_obj.labels, coalesce(node_obj.labels, [])),
           annotations : merge(nodepool_obj.annotations, coalesce(node_obj.annotations, {})),
           hcloud_labels : merge(nodepool_obj.hcloud_labels, coalesce(node_obj.hcloud_labels, {})),
           extra_firewall_ids : distinct(concat(nodepool_obj.extra_firewall_ids, coalesce(node_obj.extra_firewall_ids, []))),
@@ -1924,6 +1936,150 @@ EOT
     for index, _ in var.autoscaler_nodepools :
     length(local.node_annotation_write_files_by_scope["autoscaler:${index}"]) == 0 ? "" : yamlencode(local.node_annotations_enable_runcmd)
   ]
+
+  longhorn_v2_cloudinit_write_files = [
+    {
+      path        = "/etc/modules-load.d/99-longhorn-v2.conf"
+      owner       = "root:root"
+      permissions = "0644"
+      content     = "nvme_tcp\nuio_pci_generic\nvfio_pci\n"
+    },
+    {
+      path        = "/etc/sysctl.d/99-longhorn-v2-hugepages.conf"
+      owner       = "root:root"
+      permissions = "0644"
+      content     = "vm.nr_hugepages = ${var.longhorn_v2_hugepages_2mi}\n"
+    },
+  ]
+
+  longhorn_v2_cloudinit_runcmd = [
+    <<-EOT
+      bash -euo pipefail -c '
+        for mod in uio_pci_generic vfio_pci; do
+          modprobe "$mod" 2>/dev/null || echo "WARN: optional Longhorn V2 kernel module $mod not loaded" >&2
+        done
+        modprobe nvme_tcp || { echo "ERROR: required kernel module nvme_tcp failed to load for Longhorn V2" >&2; exit 1; }
+        sysctl --system
+        actual_hp="$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)"
+        if [ "$actual_hp" -lt "${var.longhorn_v2_hugepages_2mi}" ]; then
+          echo "ERROR: requested ${var.longhorn_v2_hugepages_2mi} 2MiB hugepages for Longhorn V2, got $actual_hp" >&2
+          exit 1
+        fi
+      '
+    EOT
+  ]
+
+  longhorn_v2_enabled_by_cloudinit_scope = merge(
+    {
+      for node_key, node in local.control_plane_nodes :
+      "control-plane:${node_key}" => local.longhorn_v2_enabled && !node.disable_longhorn_v2
+    },
+    {
+      for node_key, node in local.agent_nodes :
+      "agent:${node_key}" => local.longhorn_v2_enabled && !node.disable_longhorn_v2
+    },
+    {
+      for index, nodepool in var.autoscaler_nodepools :
+      "autoscaler:${index}" => local.longhorn_v2_enabled && !nodepool.disable_longhorn_v2
+    },
+  )
+
+  longhorn_v2_write_files_by_scope = {
+    for scope, enabled in local.longhorn_v2_enabled_by_cloudinit_scope :
+    scope => enabled ? local.longhorn_v2_cloudinit_write_files : []
+  }
+
+  longhorn_v2_runcmd_by_scope = {
+    for scope, enabled in local.longhorn_v2_enabled_by_cloudinit_scope :
+    scope => enabled ? local.longhorn_v2_cloudinit_runcmd : []
+  }
+
+  autoscaler_longhorn_v2_write_files_yaml = [
+    for index, _ in var.autoscaler_nodepools :
+    length(local.longhorn_v2_write_files_by_scope["autoscaler:${index}"]) == 0 ? "" : yamlencode(local.longhorn_v2_write_files_by_scope["autoscaler:${index}"])
+  ]
+
+  autoscaler_longhorn_v2_runcmd_yaml = [
+    for index, _ in var.autoscaler_nodepools :
+    length(local.longhorn_v2_runcmd_by_scope["autoscaler:${index}"]) == 0 ? "" : yamlencode(local.longhorn_v2_runcmd_by_scope["autoscaler:${index}"])
+  ]
+
+  autoscaler_longhorn_v2_labels_by_index = [
+    for _, nodepool in var.autoscaler_nodepools :
+    local.longhorn_v2_enabled && nodepool.disable_longhorn_v2 ? { "node.longhorn.io/disable-v2-data-engine" = "true" } : {}
+  ]
+
+  longhorn_v2_disk_register_script = <<-EOT
+    set -euo pipefail
+
+    case "$DISK_NAME" in
+      ''|*[!a-z0-9-]*)
+        echo "ERROR: invalid Longhorn V2 disk name: $DISK_NAME" >&2
+        exit 1
+        ;;
+    esac
+    case "$DISK_PATH" in
+      /dev/*) ;;
+      *)
+        echo "ERROR: invalid Longhorn V2 block device path: $DISK_PATH" >&2
+        exit 1
+        ;;
+    esac
+
+    read -r -a KCTL <<< "$KUBECTL"
+
+    echo "Waiting for Longhorn Node CR '$NODE_NAME' in namespace '$LONGHORN_NS'..."
+    node_found=false
+    for _ in $(seq 1 60); do
+      if "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" >/dev/null 2>&1; then
+        node_found=true
+        break
+      fi
+      sleep 5
+    done
+    if [ "$node_found" != "true" ]; then
+      echo "ERROR: Longhorn Node CR '$NODE_NAME' did not appear within 300s" >&2
+      "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io -o wide >&2 || true
+      exit 1
+    fi
+
+    managed_disk_applied=false
+    (
+      flock -w 120 9
+      existing_same_name="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.spec.disks['$DISK_NAME'].path}" 2>/dev/null || true)"
+      all_paths="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath='{range .spec.disks.*}{.path}{"\n"}{end}' 2>/dev/null || true)"
+      if [ -z "$existing_same_name" ] && printf '%s\n' "$all_paths" | grep -Fxq "$DISK_PATH"; then
+        echo "Longhorn V2 block device '$DISK_PATH' is already registered under another disk name on '$NODE_NAME'; skipping duplicate patch."
+        exit 10
+      fi
+      patch_payload="$(printf '{"spec":{"disks":{"%s":{"diskType":"block","diskDriver":"auto","path":"%s","allowScheduling":true,"evictionRequested":false,"storageReserved":0,"tags":[]}}}}' "$DISK_NAME" "$DISK_PATH")"
+      "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p "$patch_payload"
+    ) 9>/var/lock/kube-hetzner-longhorn-v2-disk.lock || rc=$?
+    rc="$${rc:-0}"
+    if [ "$rc" -eq 10 ]; then
+      exit 0
+    elif [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
+    managed_disk_applied=true
+
+    if [ "$managed_disk_applied" = "true" ]; then
+      echo "Waiting for Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' to become Ready and Schedulable..."
+      for _ in $(seq 1 36); do
+        ready="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Ready\")].status}" 2>/dev/null || true)"
+        sched="$("$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o jsonpath="{.status.diskStatus['$DISK_NAME'].conditions[?(@.type==\"Schedulable\")].status}" 2>/dev/null || true)"
+        if [ "$ready" = "True" ] && [ "$sched" = "True" ]; then
+          echo "Longhorn V2 block disk '$DISK_NAME' on '$NODE_NAME' is Ready and Schedulable."
+          exit 0
+        fi
+        sleep 5
+      done
+      echo "ERROR: Longhorn V2 block disk '$DISK_NAME' ($DISK_PATH) on '$NODE_NAME' did not become Ready and Schedulable within 180s" >&2
+      "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" -o yaml >&2 || true
+      "$${KCTL[@]}" -n "$LONGHORN_NS" get pods -l app=longhorn-instance-manager -o wide >&2 || true
+      exit 1
+    fi
+  EOT
 
   default_autoscaler_os = length(local.existing_servers_info) == 0 ? "leapmicro" : (
     length(local.existing_cluster_os_labels) == 1 ? local.existing_cluster_os_labels[0] : "microos"
@@ -3488,11 +3644,18 @@ defaultSettings:
 %{if length(var.autoscaler_nodepools) != 0}
   kubernetesClusterAutoscalerEnabled: true
 %{endif}
-  defaultDataPath: /var/longhorn
+  defaultDataPath: /var/longhorn%{if local.longhorn_v2_enabled}
+  v1DataEngine: ${var.longhorn_data_engine != "v2"}
+  v2DataEngine: true
+  dataEngineHugepageEnabled: '{"v2":"true"}'
+  dataEngineMemorySize: '{"v2":"${var.longhorn_v2_hugepages_2mi * 2}"}'
+  dataEngineInterruptModeEnabled: '{"v2":"${var.longhorn_v2_interrupt_mode}"}'
+  dataEngineCPUMask: '{"v2":"${var.longhorn_v2_cpu_mask}"}'%{endif}
 persistence:
   defaultFsType: ${var.longhorn_fstype}
   defaultClassReplicaCount: ${var.longhorn_replica_count}
-  %{if !var.enable_hetzner_csi~}defaultClass: true%{else~}defaultClass: false%{endif~}
+  %{if !var.enable_hetzner_csi~}defaultClass: true%{else~}defaultClass: false%{endif~}%{if var.longhorn_data_engine == "v2"}
+  dataEngine: v2%{endif}
   EOT
 
   longhorn_values = module.values_merger_longhorn.values
