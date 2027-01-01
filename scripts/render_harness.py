@@ -907,6 +907,41 @@ def assert_kured_sentinel_host_path_contract(scratch: TerraformScratch) -> None:
     print_pass(label, "pod sentinel paths under /sentinel map to the host /var/run mount")
 
 
+def assert_upgrade_window_contract(scratch: TerraformScratch) -> None:
+    """system-upgrade-controller never opens a window that lacks days, startTime or endTime."""
+
+    label = "upgrade window"
+    every_day = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    full = {"days": ["monday"], "startTime": "22:00", "endTime": "23:00", "timeZone": "UTC"}
+    windows = (
+        full,
+        {**full, "startTime": "", "endTime": ""},
+        {**full, "days": [], "endTime": ""},
+        {**full, "days": [], "startTime": ""},
+        {**full, "startTime": "", "timeZone": ""},
+    )
+    for template_name in ("plans.yaml.tpl", "plans_rke2.yaml.tpl"):
+        template = hcl_string(REPO_ROOT / "templates" / template_name)
+        for window in windows:
+            template_vars = hcl_value(
+                {"channel": "stable", "version": "", "disable_eviction": False, "drain": True, "upgrade_window": window}
+            )
+            manifest = json.loads(json.loads(scratch.console(f"jsonencode(templatefile({template}, {template_vars}))")))
+            expected = {
+                "days": window["days"] or every_day,
+                "startTime": window["startTime"] or "00:00",
+                "endTime": window["endTime"] or "23:59:59",
+            }
+            if window["timeZone"]:
+                expected["timeZone"] = window["timeZone"]
+            for document in split_yaml_documents(manifest):
+                actual = scratch.decode_yaml_string(document)["spec"].get("window")
+                if actual != expected:
+                    fail(label, f"{template_name} rendered {actual!r} for {window!r}, expected {expected!r}")
+
+    print_pass(label, "k3s and RKE2 plans always render days, startTime and endTime")
+
+
 def assert_tailscale_single_network_ccm_contract(scratch: TerraformScratch) -> None:
     """Single-network Tailscale clusters must keep CCM networking and private LB targets enabled."""
 
@@ -3366,6 +3401,7 @@ def main() -> int:
         assert_secrets_encryption_lifecycle_contract()
         assert_config_update_bootstrap_contract(scratch)
         assert_kured_sentinel_host_path_contract(scratch)
+        assert_upgrade_window_contract(scratch)
         assert_tailscale_single_network_ccm_contract(scratch)
         assert_opensuse_ssh_cloudinit_contract()
         assert_baked_selinux_package_contract()

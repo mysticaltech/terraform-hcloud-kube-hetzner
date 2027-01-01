@@ -2536,7 +2536,7 @@ variable "system_upgrade_schedule_window" {
     timeZone  = optional(string, "UTC")
   })
   default     = null
-  description = "Schedule window for automated Kubernetes upgrades managed by system-upgrade-controller v0.15.0+. When set, upgrade jobs will only be created within the specified time window. 'days' accepts lowercase day names (e.g. [\"monday\",\"tuesday\"]). 'startTime'/'endTime' use HH:MM format. 'timeZone' defaults to UTC."
+  description = "Schedule window for automated Kubernetes upgrades managed by system-upgrade-controller v0.15.0+. When set, upgrade jobs will only be created within the specified time window. 'days' accepts lowercase day names (e.g. [\"monday\",\"tuesday\"]). 'startTime'/'endTime' use HH:MM format. 'timeZone' defaults to UTC. Omitted 'days' means every day, and an omitted 'startTime' or 'endTime' means the start or end of the day."
 
   validation {
     condition = var.system_upgrade_schedule_window == null ? true : (

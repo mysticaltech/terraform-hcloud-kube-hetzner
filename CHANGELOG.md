@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **`system_upgrade_schedule_window` with `startTime`/`endTime` but no `days`**: System Upgrade Controller never opened that window, so no upgrades ran. They now run every day inside the window after the next apply, which replays `terraform_data.kustomization`/`rke2_kustomization` and `post_install_readiness` with zero HCloud infrastructure replacement. A cluster that has fallen behind goes straight to the configured channel or version, and Kubernetes upgrades must not skip minor versions, so check the running version before applying.
+
+### 🐛 Bug Fixes
+
+- `system_upgrade_schedule_window` no longer fails the plan when `startTime` or `endTime` is omitted (or `timeZone` is `""`). Omitted `days` now means every day, and an omitted `startTime`/`endTime` means the start/end of the day, for both k3s and RKE2 upgrade plans.
+
 ## [3.4.0] - 2026-12-19
 
 ### ⚠️ Upgrade Notes
