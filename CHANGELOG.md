@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0] - 2027-01-02
+
 ### ⚠️ Upgrade Notes
 
 - **Zero breaking changes / byte-identical default behavior**: Existing Leap Micro (`leapmicro`) and MicroOS (`microos`) clusters, as well as default Longhorn V1 (`longhorn_data_engine = "v1"`) clusters, retain 100% byte-identical defaults, cloud-init payloads, and Terraform plans with zero Hetzner server replacement ([issue #2316](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2316), [issue #2310](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2310)).
