@@ -2829,6 +2829,120 @@ EOT
     cleanup_script      = local.ingress_load_balancer_destroy_cleanup_script
   }
 
+  agent_drain_on_destroy_script_body = <<-EOT
+if [ "$ENABLED" != "true" ]; then
+  echo "agent_drain_on_destroy is disarmed (enabled=$ENABLED); skipping drain for $NODE_NAME."
+  exit 0
+fi
+
+read -r -a KCTL <<< "$KUBECTL"
+
+LOCK_FILE="/run/kh-agent-drain.lock"
+LOCK_WAIT=$((TIMEOUT > 600 ? TIMEOUT * 4 : 2400))
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -w "$LOCK_WAIT" 9; then
+    echo "ERROR: Timed out waiting for drain serialization lock $LOCK_FILE before draining $NODE_NAME." >&2
+    exit 1
+  fi
+fi
+
+API_READY=false
+for _ in $(seq 1 15); do
+  if [ "$("$${KCTL[@]}" get --raw=/readyz 2>/dev/null || true)" = "ok" ]; then
+    API_READY=true
+    break
+  fi
+  sleep 2
+done
+
+if [ "$API_READY" != "true" ]; then
+  echo "ERROR: Kubernetes API /readyz is unreachable; refusing to destroy agent $NODE_NAME undrained. If intentionally tearing down an unreachable cluster, disarm first (agent_drain_on_destroy = { enabled = false }) or remove the drain guard from state." >&2
+  exit 1
+fi
+
+if ! "$${KCTL[@]}" get node "$NODE_NAME" >/dev/null 2>&1; then
+  echo "Kubernetes node $NODE_NAME is already absent; nothing to drain."
+  exit 0
+fi
+
+echo "Cordoning Kubernetes node $NODE_NAME before destroy..."
+"$${KCTL[@]}" cordon "$NODE_NAME"
+
+if [ "$EVICT_LONGHORN" = "true" ] && "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" >/dev/null 2>&1; then
+  echo "Disabling Longhorn scheduling and requesting replica eviction on $NODE_NAME (namespace=$LONGHORN_NS)..."
+  "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p '{"spec":{"allowScheduling":false,"evictionRequested":true}}'
+
+  DEADLINE=$((SECONDS + TIMEOUT))
+  while true; do
+    if ! REPLICAS_RAW="$("$${KCTL[@]}" -n "$LONGHORN_NS" get replicas.longhorn.io -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeID --no-headers 2>&1)"; then
+      if [ "$SECONDS" -ge "$DEADLINE" ]; then
+        echo "ERROR: Timed out querying Longhorn replicas for $NODE_NAME: $REPLICAS_RAW" >&2
+        exit 1
+      fi
+      echo "Warning: transient error querying Longhorn replicas; retrying..."
+      sleep 5
+      continue
+    fi
+
+    REPLICAS="$(printf '%s\n' "$REPLICAS_RAW" | awk -v node="$NODE_NAME" '$2 == node {print $1}')"
+    if [ -z "$REPLICAS" ]; then
+      echo "All Longhorn replicas have been evicted from $NODE_NAME."
+      break
+    fi
+
+    if [ "$SECONDS" -ge "$DEADLINE" ]; then
+      echo "ERROR: Timed out after $${TIMEOUT}s waiting for Longhorn replicas to evict from $NODE_NAME:" >&2
+      printf '%s\n' "$REPLICAS" >&2
+      exit 1
+    fi
+
+    REM_COUNT="$(printf '%s\n' "$REPLICAS" | wc -l | tr -d ' ')"
+    echo "Waiting for $REM_COUNT Longhorn replica(s) on $NODE_NAME to evict..."
+    sleep 5
+  done
+fi
+
+echo "Draining Kubernetes node $NODE_NAME (timeout=$${TIMEOUT}s, respecting PodDisruptionBudgets)..."
+"$${KCTL[@]}" drain "$NODE_NAME" \
+  --ignore-daemonsets \
+  --delete-emptydir-data \
+  --timeout="$${TIMEOUT}s"
+
+if [ "$DELETE_NODE" = "true" ]; then
+  echo "Deleting Kubernetes node object $NODE_NAME..."
+  "$${KCTL[@]}" delete node "$NODE_NAME" --ignore-not-found=true
+fi
+
+echo "Successfully drained $NODE_NAME prior to destroy."
+EOT
+
+  agent_drain_on_destroy_input_by_node = var.agent_drain_on_destroy == null ? {} : {
+    for k, _ in local.agent_nodes : k => {
+      ssh_user            = "root"
+      ssh_private_key     = var.ssh_private_key
+      ssh_agent_identity  = local.ssh_agent_identity
+      ssh_host            = local.first_control_plane_ip
+      ssh_port            = var.ssh_port
+      ssh_timeout         = "45s"
+      bastion_host        = local.ssh_bastion.bastion_host
+      bastion_port        = local.ssh_bastion.bastion_port
+      bastion_user        = local.ssh_bastion.bastion_user
+      bastion_private_key = local.ssh_bastion.bastion_private_key
+      drain_script = join("\n", [
+        "set -euo pipefail",
+        format("ENABLED=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.enabled, false)))),
+        format("NODE_NAME=%s", jsonencode(module.agents[k].name)),
+        format("TIMEOUT=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)))),
+        format("EVICT_LONGHORN=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.evict_longhorn, true)))),
+        format("DELETE_NODE=%s", jsonencode(tostring(coalesce(var.agent_drain_on_destroy.delete_node, true)))),
+        format("KUBECTL=%s", jsonencode(local.kubectl_cli)),
+        format("LONGHORN_NS=%s", jsonencode(var.longhorn_namespace)),
+        local.agent_drain_on_destroy_script_body,
+      ])
+    }
+  }
+
   ingress_controller_install_resources = {
     "traefik" = ["traefik_ingress.yaml"]
     "nginx"   = ["nginx_ingress.yaml"]

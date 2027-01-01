@@ -1740,6 +1740,23 @@ variable "agent_nodepools" {
 
 }
 
+variable "agent_drain_on_destroy" {
+  description = "Optional destroy-time guard for static agent nodes (#2299). Default null creates zero extra resources (zero diff on existing clusters). When set with enabled = true, scaling down or replacing a static agent node first acquires an exclusive lock on the first control plane, cordons the node, optionally disables Longhorn scheduling and waits for replica eviction, runs a PodDisruptionBudget-respecting kubectl drain, and optionally deletes the Kubernetes Node object — failing closed before Terraform destroys the server or attached volumes. To disarm safely before a full cluster destroy or before removing this block, first apply with agent_drain_on_destroy = { enabled = false } (in-place update, no drain), then destroy or set back to null."
+  nullable    = true
+  default     = null
+  type = object({
+    enabled         = optional(bool, false)
+    timeout_seconds = optional(number, 300)
+    evict_longhorn  = optional(bool, true)
+    delete_node     = optional(bool, true)
+  })
+
+  validation {
+    condition     = var.agent_drain_on_destroy == null ? true : (coalesce(var.agent_drain_on_destroy.timeout_seconds, 300) >= 30 && coalesce(var.agent_drain_on_destroy.timeout_seconds, 300) <= 3600 && floor(coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)) == coalesce(var.agent_drain_on_destroy.timeout_seconds, 300))
+    error_message = "agent_drain_on_destroy.timeout_seconds must be an integer between 30 and 3600."
+  }
+}
+
 variable "cluster_autoscaler_image" {
   type        = string
   default     = "registry.k8s.io/autoscaling/cluster-autoscaler"

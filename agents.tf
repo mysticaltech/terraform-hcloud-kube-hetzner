@@ -789,3 +789,54 @@ moved {
   from = null_resource.configure_floating_ip
   to   = terraform_data.configure_floating_ip
 }
+
+# Opt-in destroy-time drain guard for static agent nodes (#2299).
+# Default var.agent_drain_on_destroy = null creates zero resources (zero diff).
+# When enabled, runs serialized Longhorn replica eviction + PDB-respecting
+# kubectl drain on the first control plane BEFORE Terraform destroys the agent
+# server or its attached Hetzner volumes. Fail-closed on drain/eviction errors.
+# To disarm safely before full cluster destroy or removing the block, first
+# apply with agent_drain_on_destroy = { enabled = false } (in-place input update).
+resource "terraform_data" "agent_drain_on_destroy" {
+  for_each = var.agent_drain_on_destroy != null ? local.agent_nodes : {}
+
+  triggers_replace = {
+    agent_id = module.agents[each.key].id
+  }
+
+  input = local.agent_drain_on_destroy_input_by_node[each.key]
+
+  connection {
+    user           = self.input.ssh_user
+    private_key    = self.input.ssh_private_key
+    agent_identity = self.input.ssh_agent_identity
+    host           = self.input.ssh_host
+    port           = self.input.ssh_port
+    timeout        = self.input.ssh_timeout
+
+    bastion_host        = self.input.bastion_host
+    bastion_port        = self.input.bastion_port
+    bastion_user        = self.input.bastion_user
+    bastion_private_key = self.input.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    when   = destroy
+    inline = [self.input.drain_script]
+  }
+
+  depends_on = [
+    module.agents,
+    terraform_data.agents,
+    hcloud_volume.longhorn_volume,
+    terraform_data.configure_longhorn_volume,
+    hcloud_volume.attached_agent_volume,
+    terraform_data.configure_attached_agent_volume,
+    terraform_data.control_planes,
+    terraform_data.control_planes_rke2,
+    terraform_data.kustomization,
+    terraform_data.rke2_kustomization,
+    terraform_data.tailscale_control_planes,
+    hcloud_server.nat_router,
+  ]
+}
