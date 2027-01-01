@@ -116,7 +116,7 @@ grep 'variable "<name>"' variables.tf
 
 ### Current v3 Baseline
 
-Verify the live tag at startup; the checked-in release baseline is **v3.4.0**.
+Verify the live tag at startup; the checked-in release baseline is **v3.4.1**.
 
 | Fact | Current contract |
 |------|------------------|
@@ -169,7 +169,9 @@ Verify the live tag at startup; the checked-in release baseline is **v3.4.0**.
 |------|----------------|
 | Small dev | Single control plane, one small agent pool, no ingress unless needed |
 | Normal HA | 3 control planes, 2+ agents, one primary Hetzner Network |
-| Private-only | NAT router and private control-plane LB on the primary Network |
+| Private-only | NAT router (1–3 self-healing replicas via `nat_router.replicas`, `locations`, opt-in `enable_placement_group`) and private control-plane LB on the primary Network |
+| Zero-lockout SSH port change | 3-step staged rollout via `ssh_additional_ports` + `enable_ssh_port_reconcile = true` (`docs/ssh.md#ssh-port-lifecycle`) |
+| Fresh bootstrap on a minor channel | `k3s_bootstrap_version` / `rke2_bootstrap_version` pins initial/autoscaler installs while SUC keeps following `k3s_channel` / `rke2_channel` |
 | Secure API/SSH | `node_transport_mode = "tailscale"` and close public API/SSH firewall sources |
 | Cloudflare-protected operator/app access | User-managed Cloudflare Access/Tunnel in front of kube API, SSH, Rancher, Grafana, or ingress; keep node transport as Hetzner private or Tailscale |
 | +100 Cloud nodes | Tailscale node transport plus one external Hetzner Network shard per 100-node budget |

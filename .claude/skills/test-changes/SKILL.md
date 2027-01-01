@@ -178,8 +178,16 @@ python3 scripts/contract_negative_tests.py
 python3 scripts/tests/test_kubernetes_channels.py --cli terraform
 python3 scripts/tests/test_migration_network_plan.py
 python3 scripts/tests/test_cilium_intake.py
+uv run --with python-hcl2==7.3.1 python3 scripts/tests/test_cilium_mtu.py
 python3 scripts/tests/test_image_download.py
 python3 scripts/tests/test_haproxy_proxy_protocol.py
+python3 scripts/tests/test_nat_alias_actions.py
+python3 scripts/tests/test_nat_cloudinit_readiness.py
+python3 scripts/tests/test_network_attachments.py --cli terraform
+python3 scripts/tests/test_ssh_connection_routing.py --cli terraform
+python3 scripts/tests/test_ssh_endpoint_state.py --cli terraform
+python3 scripts/tests/test_autoscaler_snapshots.py --cli terraform
+uv run scripts/tests/test_traefik_service_type.py --cli terraform
 packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
 packer validate -syntax-only packer-template/hcloud-leapmicro-snapshots.pkr.hcl
 packer validate -syntax-only packer-template/hcloud-microos-snapshots.pkr.hcl
