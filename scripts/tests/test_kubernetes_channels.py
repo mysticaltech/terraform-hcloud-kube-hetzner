@@ -199,6 +199,10 @@ def main():
             assert k3s_boot["version"] == k3s_boot_ver
             assert set(k3s_boot["digests"]) == {"amd64", "arm64"}
             assert k3s_boot["plans"].count("channel: https://update.k3s.io/v1-release/channels/v1.36") == 2
+        k3s_boot_135 = plan({"k3s_channel": "v1.35", "k3s_bootstrap_version": "v1.35.12+k3s1"})["k3s"]
+        assert k3s_boot_135["version"] == "v1.35.12+k3s1"
+        assert set(k3s_boot_135["digests"]) == {"amd64", "arm64"}
+        assert k3s_boot_135["plans"].count("channel: https://update.k3s.io/v1-release/channels/v1.35") == 2
         k3s_boot_unlisted = plan({"k3s_channel": "v1.35", "k3s_bootstrap_version": "v1.35.4+k3s1"})["k3s"]
         assert k3s_boot_unlisted["version"] == "v1.35.4+k3s1"
         assert k3s_boot_unlisted["plans"].count("channel: https://update.k3s.io/v1-release/channels/v1.35") == 2
@@ -208,6 +212,10 @@ def main():
             assert set(rke2_boot["digests"]) == {"amd64", "arm64"}
             assert rke2_boot["plans"].count("channel: https://update.rke2.io/v1-release/channels/v1.36") == 2
             assert rke2_boot["bootstrap_ingress"] == {"disable": ["rke2-ingress-nginx"], "ingress-controller": ["none"]}
+        rke2_boot_135 = plan({"rke2_version": "", "rke2_channel": "v1.35", "rke2_bootstrap_version": "v1.35.12+rke2r1"})["rke2"]
+        assert rke2_boot_135["version"] == "v1.35.12+rke2r1"
+        assert set(rke2_boot_135["digests"]) == {"amd64", "arm64"}
+        assert rke2_boot_135["plans"].count("channel: https://update.rke2.io/v1-release/channels/v1.35") == 2
         plan({"k3s_version": "v1.36.3+k3s1", "k3s_bootstrap_version": "v1.36.7+k3s1"},
              "k3s_bootstrap_version cannot be set together with k3s_version")
         plan({"rke2_bootstrap_version": "v1.36.7+rke2r1"},

@@ -915,6 +915,7 @@ def assert_upgrade_window_contract(scratch: TerraformScratch) -> None:
     full = {"days": ["monday"], "startTime": "22:00", "endTime": "23:00", "timeZone": "UTC"}
     windows = (
         full,
+        {**full, "days": []},
         {**full, "startTime": "", "endTime": ""},
         {**full, "days": [], "endTime": ""},
         {**full, "days": [], "startTime": ""},
@@ -3228,6 +3229,15 @@ variable "ssh_port" {{ default = 22 }}
 variable "enable_sudo" {{ default = false }}
 variable "keys_sha" {{ default = "abc" }}
 variable "enable_ssh_port_reconcile" {{ default = false }}
+variable "enable_redundancy" {{ default = true }}
+variable "hcloud_token" {{
+  default   = "dummy-token-for-sensitivity-test"
+  sensitive = true
+}}
+variable "vip_auth_pass" {{
+  default   = "12345678"
+  sensitive = true
+}}
 
 locals {{
   reconcile_script = templatefile({reconcile_tpl_hcl}, {{
@@ -3242,15 +3252,15 @@ locals {{
     cp_lb_private_ip           = ""
     kubernetes_api_port        = 6443
     enable_cp_lb_port_forward  = false
-    enable_redundancy          = false
-    my_private_ip              = "10.0.1.1"
-    peer_private_ips           = []
+    enable_redundancy          = var.enable_redundancy
+    my_private_ip              = "10.0.1.2"
+    peer_private_ips           = var.enable_redundancy ? ["10.0.1.3"] : []
     priority                   = 150
     nat_gateway_ip             = "10.0.1.1"
-    vip_auth_pass              = ""
+    vip_auth_pass              = var.enable_redundancy ? var.vip_auth_pass : ""
     network_id                 = "12345"
     cluster_name               = "test"
-    hcloud_token               = ""
+    hcloud_token               = var.enable_redundancy ? var.hcloud_token : ""
   }})
 }}
 
@@ -3315,6 +3325,18 @@ resource "terraform_data" "nat_router_config" {{
             fail(label, f"enable_ssh_port_reconcile toggle unexpectedly altered nat_router: {reconcile_toggle_actions!r}")
         if sorted(reconcile_toggle_actions.get("terraform_data.nat_router_config[0]", [])) != ["create", "delete"]:
             fail(label, f"enable_ssh_port_reconcile toggle failed to trigger nat_router_config replacement (#2331): {reconcile_toggle_actions!r}")
+        # Apply enable_ssh_port_reconcile=true and verify reverse toggle (true -> false) also triggers nat_router_config cleanly.
+        res = subprocess.run(
+            ["terraform", "apply", "-auto-approve", "-input=false", "-no-color", "-var=enable_ssh_port_reconcile=true"],
+            cwd=state_dir, env=tf_env, text=True, capture_output=True,
+        )
+        if res.returncode != 0:
+            fail(label, f"stateful apply with enable_ssh_port_reconcile=true failed: {res.stdout}{res.stderr}")
+        reverse_toggle_actions = plan_actions("-var=enable_ssh_port_reconcile=false")
+        if reverse_toggle_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
+            fail(label, f"reverse enable_ssh_port_reconcile toggle unexpectedly altered nat_router: {reverse_toggle_actions!r}")
+        if sorted(reverse_toggle_actions.get("terraform_data.nat_router_config[0]", [])) != ["create", "delete"]:
+            fail(label, f"reverse enable_ssh_port_reconcile toggle failed to trigger nat_router_config replacement (#2331): {reverse_toggle_actions!r}")
         ssh_port_actions = plan_actions("-var=ssh_port=2222")
         if ssh_port_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
             fail(label, f"ssh_port change unexpectedly altered nat_router: {ssh_port_actions!r}")
