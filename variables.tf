@@ -654,7 +654,7 @@ variable "kubernetes_api_port" {
 
 
 variable "nat_router" {
-  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
+  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes. For migrating an existing public cluster onto nat_router without power-cycling every node at once, first apply with retain_node_public_ips = true to provision the NAT router and persist private fallback default routes on all static nodes, then set retain_node_public_ips = false and migrate nodes serially with scripts/migrate-to-nat-router.sh."
   nullable    = true
   default     = null
   type = object({
@@ -667,6 +667,7 @@ variable "nat_router" {
     replicas               = optional(number, null)
     locations              = optional(list(string), [])
     enable_placement_group = optional(bool, false)
+    retain_node_public_ips = optional(bool, false)
     extra_runcmd           = optional(list(string), [])
   })
 
@@ -1739,6 +1740,23 @@ variable "agent_nodepools" {
 
 }
 
+variable "agent_drain_on_destroy" {
+  description = "Optional destroy-time guard for static agent nodes (#2299). Default null creates zero extra resources (zero diff on existing clusters). When set with enabled = true, scaling down or replacing a static agent node first acquires an exclusive lock on the first control plane, cordons the node, optionally disables Longhorn scheduling and waits for replica eviction, runs a PodDisruptionBudget-respecting kubectl drain, and optionally deletes the Kubernetes Node object — failing closed before Terraform destroys the server or attached volumes. To disarm safely before a full cluster destroy or before removing this block while the first control plane is SSH-reachable, first apply with agent_drain_on_destroy = { enabled = false } (in-place update, no drain), then destroy or set back to null; if SSH itself is unreachable, remove the drain guards from state with 'terraform state rm'."
+  nullable    = true
+  default     = null
+  type = object({
+    enabled         = optional(bool, false)
+    timeout_seconds = optional(number, 300)
+    evict_longhorn  = optional(bool, true)
+    delete_node     = optional(bool, true)
+  })
+
+  validation {
+    condition     = var.agent_drain_on_destroy == null ? true : (coalesce(var.agent_drain_on_destroy.timeout_seconds, 300) >= 30 && coalesce(var.agent_drain_on_destroy.timeout_seconds, 300) <= 3600 && floor(coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)) == coalesce(var.agent_drain_on_destroy.timeout_seconds, 300))
+    error_message = "agent_drain_on_destroy.timeout_seconds must be an integer between 30 and 3600."
+  }
+}
+
 variable "cluster_autoscaler_image" {
   type        = string
   default     = "registry.k8s.io/autoscaling/cluster-autoscaler"
@@ -2357,6 +2375,13 @@ variable "haproxy_additional_proxy_protocol_ips" {
     ])
     error_message = "haproxy_additional_proxy_protocol_ips entries must be valid CIDR blocks."
   }
+}
+
+variable "haproxy_trust_node_public_ips" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Opt-in: append every active static control-plane and agent node's public IPv4 (/32) and IPv6 (/128) to HAProxy's proxy-protocol allowlist alongside 127.0.0.1/32, 10.0.0.0/8, and haproxy_additional_proxy_protocol_ips. Useful with Cilium + enable_kube_proxy = true on public-IP nodes where same-node NodePort hairpin masquerades to the node's public IP. WARNING: HAProxy requires a PROXY protocol header on every connection from listed peers, so plain non-PROXY HTTP/TLS from those node IPs to HAProxy will be rejected."
 }
 
 variable "haproxy_version" {

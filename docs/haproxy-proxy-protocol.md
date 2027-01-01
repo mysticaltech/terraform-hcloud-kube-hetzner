@@ -72,6 +72,27 @@ distinguish them. Investigate source preservation, separate listeners or paths
 with the operator instead. Changing `externalTrafficPolicy` to `Local` changes
 forwarding and health-target behavior and needs its own deployment validation.
 
+If you have verified that same-node NodePort hairpin traffic on public-IP nodes
+(for example with Cilium and `enable_kube_proxy = true`) uses your cluster nodes'
+own public IPs as the socket peer and those nodes do not also send plain
+non-PROXY HTTP/TLS traffic to HAProxy, you can opt in to trusting all active
+static node public IPs automatically instead of listing each IP manually:
+
+```hcl
+haproxy_trust_node_public_ips = true
+```
+
+`haproxy_trust_node_public_ips` defaults to `false` (`nullable = false`). When
+`true` and `ingress_controller = "haproxy"` (with non-Klipper Hetzner LB
+defaults), the module appends every active static control-plane and agent
+node's public IPv4 (`/32`) and IPv6 (`/128`) address to HAProxy's
+`controller.config.proxy-protocol` allowlist alongside `127.0.0.1/32`,
+`10.0.0.0/8`, and `haproxy_additional_proxy_protocol_ips` (deduplicated).
+Because HAProxy requires a PROXY protocol header on every connection from listed
+peers, plain non-PROXY HTTP/TLS from those node public IPs to HAProxy will be
+rejected. If only specific peers need PROXY protocol, prefer the bounded
+`haproxy_additional_proxy_protocol_ips` list above.
+
 ## Verification boundary
 
 `uv run scripts/tests/test_haproxy_proxy_protocol.py` renders the actual module

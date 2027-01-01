@@ -89,13 +89,29 @@ startup. The absence of `--disable-kube-proxy` in `k3s agent --help` does not
 make replacement unsupported on agent nodes. Do not pass that server-only
 flag to an agent.
 
-When an existing agent still holds port 10256 after a mode change, verify
-that all servers have loaded the intended configuration, whether config
-restarts were deferred to Kured, and when each agent last started. The module
-does not automatically restart static agents merely because
-`enable_kube_proxy` changed. Disabling Cilium's health listener only hides the
-port collision; it does not establish that kube-proxy has stopped. A fresh
-cluster and an in-place transition need separate acceptance tests.
+When transitioning an existing K3s cluster from `enable_kube_proxy = true` to
+`enable_kube_proxy = false`, `terraform_data.k3s_control_plane_kube_proxy_verify`,
+`terraform_data.k3s_agent_kube_proxy_reconcile`, and
+`terraform_data.k3s_robot_agent_kube_proxy_reconcile` run before
+`terraform_data.kustomization`:
+
+- Control planes are checked to ensure `k3s` has released TCP `:10256` (failing
+  closed if `kubernetes_config_updates_use_kured_sentinel = true` deferred the
+  control-plane restart; let Kured reboot all control planes and re-apply).
+- Active static and Robot `k3s-agent` nodes still holding TCP `:10256` are
+  restarted in place and verified to release `:10256` before Cilium rolls out
+  `kubeProxyReplacement: true` (`0.0.0.0:10256`), preventing Cilium
+  `CrashLoopBackOff` on `true -> false` transitions.
+- Default `enable_kube_proxy = true` and RKE2 clusters produce zero diff, and
+  fresh or already-converged `enable_kube_proxy = false` static/Robot nodes
+  complete as a zero-restart no-op.
+- Existing **autoscaler** nodes are not restarted by Terraform; drain and
+  recycle (or restart `k3s-agent` on) any pre-existing autoscaler nodes after
+  control planes load `disable-kube-proxy: true`.
+
+Disabling Cilium's health listener only hides a port collision; it does not
+establish that kube-proxy has stopped. A fresh cluster and an in-place
+transition need separate acceptance tests.
 
 Upstream implementation references:
 - [K3s kube-proxy startup](https://github.com/k3s-io/k3s/blob/v1.33.13%2Bk3s2/pkg/daemons/agent/agent.go)

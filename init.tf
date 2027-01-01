@@ -981,6 +981,9 @@ resource "terraform_data" "kustomization" {
   depends_on = [
     hcloud_load_balancer.cluster,
     terraform_data.control_planes,
+    terraform_data.k3s_control_plane_kube_proxy_verify,
+    terraform_data.k3s_agent_kube_proxy_reconcile,
+    terraform_data.k3s_robot_agent_kube_proxy_reconcile,
     random_password.rancher_bootstrap,
     hcloud_volume.longhorn_volume,
     terraform_data.kube_system_secrets

@@ -470,3 +470,85 @@ resource "terraform_data" "nat_router_extra_runcmd" {
     ]
   }
 }
+
+# Staged public -> NAT router migration (#2283): when nat_router.retain_node_public_ips = true,
+# connect over the private network through the NAT router bastion, persist the NetworkManager
+# fallback default route on every existing static node, and verify NAT gateway reachability
+# before any node's public IP is removed.
+resource "terraform_data" "nat_router_cp_route_reconcile" {
+  for_each = local.nat_router_retain_node_public_ips ? local.control_plane_nodes : {}
+
+  triggers_replace = {
+    server_id      = module.control_planes[each.key].id
+    nat_gateway_ip = local.nat_gateway_ip
+    network_gw     = local.network_gw_ipv4
+    script_sha     = sha256(local.nat_router_node_route_reconcile_script)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = module.control_planes[each.key].private_ipv4_address
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "export KH_NETWORK_IPV4_CIDR='${data.hcloud_network.k3s.ip_range}' KH_NETWORK_GW_IPV4='${local.network_gw_ipv4}' KH_NAT_GATEWAY_IP='${local.nat_gateway_ip}'",
+      local.nat_router_node_route_reconcile_script,
+    ]
+  }
+
+  depends_on = [
+    hcloud_network_route.nat_route_public_internet,
+    terraform_data.nat_router_config,
+    terraform_data.nat_router_fail2ban,
+    terraform_data.nat_router_extra_runcmd,
+    module.control_planes,
+  ]
+}
+
+resource "terraform_data" "nat_router_agent_route_reconcile" {
+  for_each = local.nat_router_retain_node_public_ips ? { for k, v in local.agent_nodes : k => v if v.network_id == 0 } : {}
+
+  triggers_replace = {
+    server_id      = module.agents[each.key].id
+    nat_gateway_ip = local.nat_gateway_ip
+    network_gw     = local.network_gw_ipv4
+    script_sha     = sha256(local.nat_router_node_route_reconcile_script)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = module.agents[each.key].private_ipv4_address
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "export KH_NETWORK_IPV4_CIDR='${data.hcloud_network.k3s.ip_range}' KH_NETWORK_GW_IPV4='${local.network_gw_ipv4}' KH_NAT_GATEWAY_IP='${local.nat_gateway_ip}'",
+      local.nat_router_node_route_reconcile_script,
+    ]
+  }
+
+  depends_on = [
+    hcloud_network_route.nat_route_public_internet,
+    terraform_data.nat_router_config,
+    terraform_data.nat_router_fail2ban,
+    terraform_data.nat_router_extra_runcmd,
+    module.agents,
+  ]
+}

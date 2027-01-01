@@ -43,7 +43,7 @@ module "agents" {
   append_random_suffix          = each.value.append_random_suffix
   connection_host               = ""
   connection_host_suffix        = local.tailscale_pre_terraform_ssh_enabled ? local.tailscale_magicdns_domain : ""
-  ssh_use_private_network       = var.ssh_use_private_network
+  ssh_use_private_network       = local.ssh_prefer_private_network_by_agent[each.key]
   os_snapshot_id                = try(trimspace(each.value.os_snapshot_id), "") != "" ? trimspace(each.value.os_snapshot_id) : local.snapshot_id_by_os[each.value.os][substr(each.value.server_type, 0, 3) == "cax" ? "arm" : "x86"]
   os                            = each.value.os
   base_domain                   = var.base_domain
@@ -201,10 +201,10 @@ locals {
     for k, v in module.agents : k => coalesce(
       lookup(var.node_connection_overrides, v.name, null),
       lookup(var.node_connection_overrides, local.agent_override_base_names[k], null),
-      var.ssh_use_private_network ? v.private_ssh_ipv4_address : null,
+      local.ssh_prefer_private_network_by_agent[k] ? v.private_ssh_ipv4_address : null,
       v.ipv4_address,
       v.ipv6_address,
-      var.ssh_use_private_network ? null : v.private_ipv4_address
+      local.ssh_prefer_private_network_by_agent[k] ? null : v.private_ipv4_address
     )
   }
 
@@ -213,10 +213,10 @@ locals {
       lookup(var.node_connection_overrides, v.name, null),
       lookup(var.node_connection_overrides, local.agent_override_base_names[k], null),
       local.tailscale_use_tailnet_for_terraform ? local.tailscale_agent_magicdns_hosts[k] : null,
-      var.ssh_use_private_network ? v.private_ssh_ipv4_address : null,
+      local.ssh_prefer_private_network_by_agent[k] ? v.private_ssh_ipv4_address : null,
       v.ipv4_address,
       v.ipv6_address,
-      var.ssh_use_private_network ? null : v.private_ipv4_address
+      local.ssh_prefer_private_network_by_agent[k] ? null : v.private_ipv4_address
     )
   }
 
@@ -278,6 +278,43 @@ resource "terraform_data" "agent_config" {
 moved {
   from = null_resource.agent_config
   to   = terraform_data.agent_config
+}
+
+# Reconciles existing K3s static agents before kustomization rolls out Cilium
+# kube-proxy replacement so agents release TCP :10256 after control planes have
+# converged with disable-kube-proxy=true (#2288). Fresh agents are not active
+# yet at this phase and pass cleanly as a no-op before terraform_data.agents
+# bootstraps them.
+resource "terraform_data" "k3s_agent_kube_proxy_reconcile" {
+  for_each = { for k, v in local.agent_nodes : k => v if local.kubernetes_distribution == "k3s" && !var.enable_kube_proxy }
+
+  triggers_replace = {
+    agent_id          = module.agents[each.key].id
+    enable_kube_proxy = tostring(var.enable_kube_proxy)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.agent_ips[each.key]
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [local.k3s_agent_kube_proxy_reconcile_script]
+  }
+
+  depends_on = [
+    terraform_data.k3s_control_plane_kube_proxy_verify,
+    terraform_data.agent_config,
+    terraform_data.tailscale_agents,
+  ]
 }
 
 resource "terraform_data" "agents" {
@@ -751,4 +788,57 @@ resource "terraform_data" "configure_floating_ip" {
 moved {
   from = null_resource.configure_floating_ip
   to   = terraform_data.configure_floating_ip
+}
+
+# Opt-in destroy-time drain guard for static agent nodes (#2299).
+# Default var.agent_drain_on_destroy = null creates zero resources (zero diff).
+# When enabled, runs serialized Longhorn replica eviction + PDB-respecting
+# kubectl drain on the first control plane BEFORE Terraform destroys the agent
+# server or its attached Hetzner volumes. Fail-closed on drain/eviction errors.
+# To disarm safely before full cluster destroy or removing the block, first
+# apply with agent_drain_on_destroy = { enabled = false } (in-place input update).
+resource "terraform_data" "agent_drain_on_destroy" {
+  for_each = var.agent_drain_on_destroy != null ? local.agent_nodes : {}
+
+  triggers_replace = {
+    agent_id = module.agents[each.key].id
+  }
+
+  input = local.agent_drain_on_destroy_input_by_node[each.key]
+
+  connection {
+    user           = self.input.ssh_user
+    private_key    = self.input.ssh_private_key
+    agent_identity = self.input.ssh_agent_identity
+    host           = self.input.ssh_host
+    port           = self.input.ssh_port
+    timeout        = self.input.ssh_timeout
+
+    bastion_host        = self.input.bastion_host
+    bastion_port        = self.input.bastion_port
+    bastion_user        = self.input.bastion_user
+    bastion_private_key = self.input.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    when   = destroy
+    inline = [self.input.drain_script]
+  }
+
+  depends_on = [
+    module.agents,
+    terraform_data.agents,
+    hcloud_volume.longhorn_volume,
+    terraform_data.configure_longhorn_volume,
+    hcloud_volume.attached_agent_volume,
+    terraform_data.configure_attached_agent_volume,
+    hcloud_floating_ip_assignment.agents,
+    terraform_data.configure_floating_ip,
+    terraform_data.control_planes,
+    terraform_data.control_planes_rke2,
+    terraform_data.kustomization,
+    terraform_data.rke2_kustomization,
+    terraform_data.tailscale_control_planes,
+    hcloud_server.nat_router,
+  ]
 }

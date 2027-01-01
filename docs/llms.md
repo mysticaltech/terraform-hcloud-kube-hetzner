@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.4.1"
+  # version = "3.5.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.4.1"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.5.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.4.1"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.5.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -647,6 +647,27 @@ The example shows three control plane nodepools, each with one node, in differen
         * Node `"1"`: Overrides `location` to `fsn1` and adds specific `labels`. It will use the default `cax21` server type.
         * Node `"20"`: Uses default `location` (`nbg1`) and `server_type` (`cax21`) but has its own specific `labels`.
       * **Benefit:** Useful when you need slight variations for a few nodes within a larger, mostly homogeneous pool, without creating many separate small nodepool definitions.
+
+```terraform
+  # Optional destroy-time drain guard for static agent nodes (default: null).
+  # agent_drain_on_destroy = {
+  #   enabled         = true
+  #   timeout_seconds = 300
+  #   evict_longhorn  = true
+  #   delete_node     = true
+  # }
+```
+
+* **`agent_drain_on_destroy` (Object, Optional, `nullable = true`):**
+  * **Default:** `null` (creates zero extra resources and produces zero diff on existing clusters).
+  * **Fields:**
+    * `enabled` (Optional, default: `false`): Enables destroy-time draining on static agent servers.
+    * `timeout_seconds` (Optional, default: `300`): Integer between `30` and `3600` governing Longhorn replica eviction wait and `kubectl drain` timeout.
+    * `evict_longhorn` (Optional, default: `true`): When Longhorn is present in `longhorn_namespace`, disables scheduling and requests replica eviction before draining.
+    * `delete_node` (Optional, default: `true`): Deletes the Kubernetes Node object after drain completes.
+  * **Behavior:** When set with `enabled = true`, destroying or replacing a static agent node (or its attached Longhorn/extra Hetzner volumes) runs `terraform_data.agent_drain_on_destroy` on the first control plane before Terraform deletes the server or volumes. It acquires an exclusive `flock` lock (`/run/kh-agent-drain.lock`), verifies API `/readyz`, cordons the node, optionally evicts Longhorn replicas, runs a PodDisruptionBudget-respecting `kubectl drain` (no `--force`, fails closed), and optionally deletes the Node object.
+  * **Safe Disarm Workflow:** Before a full cluster destroy or before removing the `agent_drain_on_destroy` block while the first control plane is SSH-reachable, first apply with `agent_drain_on_destroy = { enabled = false }` (in-place input update, zero drain), then destroy or set back to `null`. If SSH to the first control plane is completely unreachable, remove the drain guard instances with `terraform state rm`.
+  * **Serial Resizes & Replacements:** For one-node-at-a-time in-place `server_type` resizes or serial immutable replacements (`--replace`) without parallel disruption, use `scripts/roll-node.sh` (see [Day-2 Operations](operations.md#serial-one-node-at-a-time-resize-or-replacement-scriptsroll-nodesh)).
 
 ---
 
@@ -2176,6 +2197,7 @@ Excellent! Let's continue our meticulous dissection.
     * **Calico:** Can also work without kube-proxy in some configurations, but this needs careful setup.
     * **Flannel:** Typically relies on kube-proxy for service implementation.
   * **Benefit of Disabling (with capable CNI):** Can lead to better performance, simpler network path, and reduced overhead by having a single component (the CNI) manage all aspects of pod and service networking.
+  * **K3s In-Place Transition (`true -> false`):** On K3s clusters with `enable_kube_proxy = false`, `terraform_data.k3s_control_plane_kube_proxy_verify`, `terraform_data.k3s_agent_kube_proxy_reconcile`, and `terraform_data.k3s_robot_agent_kube_proxy_reconcile` run before `terraform_data.kustomization` to verify control planes released TCP `:10256` (failing closed if `kubernetes_config_updates_use_kured_sentinel = true` deferred control-plane restarts) and restart active static/Robot `k3s-agent` nodes still holding `:10256` before Cilium rolls out `kubeProxyReplacement: true`. Default `enable_kube_proxy = true`, RKE2, and already-converged static/Robot nodes incur zero restarts; existing autoscaler nodes still require replacement/restart.
 
 ```terraform
   # If you want to disable the k3s default network policy controller, set this false.
@@ -2925,6 +2947,16 @@ controller:
   * **Use Case:** A verified load-balancer or SNAT peer outside the defaults. Prefer exact `/32` or `/128` peers, not original client or CDN ranges. Check both PROXY and ordinary traffic before adding a peer. See [HAProxy PROXY protocol](haproxy-proxy-protocol.md).
 
 ```terraform
+  # haproxy_trust_node_public_ips = false
+```
+
+* **`haproxy_trust_node_public_ips` (Boolean, Optional, `nullable = false`, specific to `ingress_controller = "haproxy"`):**
+  * **Default:** `false`.
+  * **Purpose:** Opt-in to append every active static control-plane and agent node's public IPv4 (`/32`) and IPv6 (`/128`) address to HAProxy's `controller.config.proxy-protocol` allowlist alongside `127.0.0.1/32`, `10.0.0.0/8`, and `haproxy_additional_proxy_protocol_ips` (deduplicated; applies to non-Klipper default values).
+  * **Use Case:** Public-IP clusters running Cilium with `enable_kube_proxy = true` where same-node NodePort hairpin traffic masquerades to the node's public IP.
+  * **Warning:** HAProxy requires a PROXY protocol header on every connection from listed peers, so plain non-PROXY HTTP/TLS traffic from those node public IPs to HAProxy will be rejected.
+
+```terraform
   # Configure CPU and memory requests for each HAProxy pod
   # haproxy_requests_cpu = "250m"
   # haproxy_requests_memory = "400Mi"
@@ -3134,6 +3166,7 @@ The following variables have been added to the `kube-hetzner` module since the i
     * `replicas`: (Optional, default: `null`) Number of NAT router replicas (`1` to `3`). Defaults to `1`, or `2` when `enable_redundancy = true`. Requires `nat_router_hcloud_token` when `replicas > 1`.
     * `locations`: (Optional, default: `[]`) Per-replica Hetzner locations list whose length must match the effective replica count when non-empty.
     * `enable_placement_group`: (Optional, default: `false`) Opt-in spread placement group (`${cluster_name}-nat-router`) for physical host anti-affinity across NAT router replicas. Defaulting to `false` leaves existing NAT routers untouched; enabling it on live NAT routers briefly powers them off/on in-place via Hetzner's API (stagger with `-target` on redundant clusters if zero-downtime egress is required). Counts against Hetzner's 50-placement-group project cap.
+    * `retain_node_public_ips`: (Optional, default: `false`) Staged migration flag for moving an existing public cluster onto `nat_router` without power-cycling every static node concurrently. In Phase 1, apply with `retain_node_public_ips = true` (and `enable_control_plane_load_balancer = true` unless `node_transport_mode = "tailscale"`) so the NAT router deploys, attaches the `0.0.0.0/0` network route, keeps existing node public IPs online (zero reboots), and runs `nat_router_cp_route_reconcile` / `nat_router_agent_route_reconcile` over the NAT bastion to persist the NetworkManager private fallback default route (`0.0.0.0/0 <gw> metric 30000`) and verify NAT gateway reachability. In Phase 2, set `retain_node_public_ips = false` (or remove it) and run `scripts/migrate-to-nat-router.sh --dry-run` then `--execute` (with optional `--final-apply`) to migrate one node at a time (agents with cordon/drain, then control planes) with post-reboot egress and Kubernetes Ready verification. See [Private-network egress](private-network-egress.md#staged-migration-from-a-public-cluster-to-nat_router).
     * `extra_runcmd`: (Optional, default: `[]`) List of extra shell commands to run as root after the NAT router's cloud-init completes. Terraform reruns these commands when the list changes, so keep them idempotent. Useful for installing additional packages, fetching certificates, or running custom setup scripts.
   * **Port Forwarding:** When the control plane LB has no public interface (`control_plane_load_balancer_enable_public_network = false`), the NAT router automatically configures iptables rules to forward incoming traffic on port 6443 to the control plane LB's private IP. This allows external kubectl access while keeping the control plane LB completely private.
 
@@ -3407,6 +3440,10 @@ Each of these `*_values` variables:
 * **`haproxy_additional_proxy_protocol_ips` (List of Strings, Optional):**
   * **Purpose:** Additional transport-peer CIDRs required to send PROXY protocol; ordinary HTTP/TLS from matching peers fails.
   * **Default:** `[]`; non-Klipper rendered defaults include `127.0.0.1/32` and `10.0.0.0/8`. See [HAProxy PROXY protocol](haproxy-proxy-protocol.md).
+
+* **`haproxy_trust_node_public_ips` (Boolean, Optional, `nullable = false`):**
+  * **Default:** `false`.
+  * **Purpose:** Opt-in to append every active static control-plane and agent node's public IPv4 (`/32`) and IPv6 (`/128`) address to HAProxy's `controller.config.proxy-protocol` allowlist. Plain non-PROXY HTTP/TLS from those node public IPs to HAProxy is rejected when enabled. See [HAProxy PROXY protocol](haproxy-proxy-protocol.md).
 
 * **`haproxy_requests_cpu` / `haproxy_requests_memory` (String, Optional):**
   * **Purpose:** Resource requests for HAProxy pods

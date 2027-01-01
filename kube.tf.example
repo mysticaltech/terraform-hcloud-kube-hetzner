@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.4.1"
+  # version = "3.5.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -556,6 +556,20 @@ module "kube-hetzner" {
       }
     },
   ]
+
+  # Optional destroy-time drain guard for static agent nodes (default: null, zero extra resources).
+  # When enabled = true, scaling down or replacing a static agent node first acquires an exclusive
+  # lock on the first control plane, cordons the node, disables Longhorn scheduling and waits for
+  # replica eviction (if present and evict_longhorn = true), runs a PDB-respecting kubectl drain,
+  # and optionally deletes the Kubernetes Node object before Terraform destroys the server/volumes.
+  # Safe disarm before full cluster destroy or removing this block: apply with enabled = false first.
+  # For serial resizes or replacements without parallel disruption, see scripts/roll-node.sh.
+  # agent_drain_on_destroy = {
+  #   enabled         = true
+  #   timeout_seconds = 300
+  #   evict_longhorn  = true
+  #   delete_node     = true
+  # }
   # Add additional configuration options for control planes here.
   # E.g to enable monitoring for etcd, proxy etc:
   # WARNING: avoid overriding core bootstrap keys (token/server/node-ip/cluster-cidr/service-cidr)
@@ -643,6 +657,7 @@ module "kube-hetzner" {
   #   replicas               = 2       # optional, 1..3 (defaults to 1, or 2 when enable_redundancy = true).
   #   locations              = ["nbg1", "fsn1"] # optional per-replica Hetzner locations matching effective replica count.
   #   enable_placement_group = false   # optional, opt-in spread placement group for physical host anti-affinity (default false leaves existing NAT servers untouched; enabling on live servers briefly powers them off/on in-place).
+  #   retain_node_public_ips = false   # optional, set true in Phase 1 when migrating an existing public cluster onto nat_router to keep public IPs online while persisting private fallback routes; then set false and run scripts/migrate-to-nat-router.sh.
   #   labels                 = {}      # optionally add labels. Module-owned provisioner/engine/cluster/role labels are still enforced.
   #   extra_runcmd           = []      # optional, list of extra shell commands to run as root after NAT router cloud-init; changes rerun via Terraform SSH.
   # }
@@ -1923,6 +1938,12 @@ controller:
   #   "203.0.113.10/32",
   #   "2001:db8::10/128"
   # ]
+
+  # Opt-in: append every active static control-plane and agent node's public IPv4 (/32) and IPv6 (/128)
+  # to HAProxy's proxy-protocol allowlist alongside 127.0.0.1/32, 10.0.0.0/8, and haproxy_additional_proxy_protocol_ips.
+  # Useful with Cilium + enable_kube_proxy = true on public-IP nodes for same-node NodePort hairpin traffic.
+  # WARNING: plain non-PROXY HTTP/TLS connections from those node public IPs to HAProxy will be rejected.
+  # haproxy_trust_node_public_ips = false
 
   # Configure CPU and memory requests for each HAProxy pod
   # haproxy_requests_cpu = "250m"

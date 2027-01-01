@@ -46,6 +46,7 @@
 - `cluster_dns_ipv4`
 - `control_plane_nodepools`
 - `agent_nodepools`
+- `agent_drain_on_destroy`
 - `control_planes_custom_config`
 - `agent_nodes_custom_config`
 - `enable_cni_wireguard_encryption`
@@ -204,6 +205,7 @@
 - `nginx_version`
 - `haproxy_version`
 - `haproxy_additional_proxy_protocol_ips`
+- `haproxy_trust_node_public_ips`
 - `haproxy_requests_cpu`
 - `haproxy_requests_memory`
 - `cluster_token`

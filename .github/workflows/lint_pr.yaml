@@ -190,6 +190,7 @@ jobs:
           scripts/tests/test_pr_scanner_contract.sh
           scripts/tests/test_release_workflow_contract.sh
           scripts/tests/test_verified_kubernetes_installer.sh
+          scripts/tests/test_nat_migration_and_roll_scripts.sh
 
       - name: Verify pinned Rancher SELinux release artifacts
         run: |

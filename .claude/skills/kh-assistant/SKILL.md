@@ -116,7 +116,7 @@ grep 'variable "<name>"' variables.tf
 
 ### Current v3 Baseline
 
-Verify the live tag at startup; the checked-in release baseline is **v3.4.1**.
+Verify the live tag at startup; the checked-in release baseline is **v3.5.0**.
 
 | Fact | Current contract |
 |------|------------------|
@@ -170,6 +170,9 @@ Verify the live tag at startup; the checked-in release baseline is **v3.4.1**.
 | Small dev | Single control plane, one small agent pool, no ingress unless needed |
 | Normal HA | 3 control planes, 2+ agents, one primary Hetzner Network |
 | Private-only | NAT router (1–3 self-healing replicas via `nat_router.replicas`, `locations`, opt-in `enable_placement_group`) and private control-plane LB on the primary Network |
+| Public cluster -> NAT migration | 2-phase zero-mass-reboot flow: Phase 1 `nat_router.retain_node_public_ips = true`, Phase 2 `retain_node_public_ips = false` + `scripts/migrate-to-nat-router.sh` (`docs/private-network-egress.md`) |
+| Safe static agent drain & serial roll | `agent_drain_on_destroy` (disarm with `enabled = false` before full destroy) + `scripts/roll-node.sh` for one-node-at-a-time resize/replace (`docs/operations.md`) |
+| HAProxy same-node public-IP hairpin | Opt-in `haproxy_trust_node_public_ips = true` (after verifying PROXY-protocol peer requirements in `docs/haproxy-proxy-protocol.md`) |
 | Zero-lockout SSH port change | 3-step staged rollout via `ssh_additional_ports` + `enable_ssh_port_reconcile = true` (`docs/ssh.md#ssh-port-lifecycle`) |
 | Fresh bootstrap on a minor channel | `k3s_bootstrap_version` / `rke2_bootstrap_version` pins initial/autoscaler installs while SUC keeps following `k3s_channel` / `rke2_channel` |
 | Secure API/SSH | `node_transport_mode = "tailscale"` and close public API/SSH firewall sources |
