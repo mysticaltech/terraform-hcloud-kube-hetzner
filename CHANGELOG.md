@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2027-01-01
+
 ### ⚠️ Upgrade Notes
 
 - **K3s `enable_kube_proxy = false` clusters**: Existing K3s clusters with `enable_kube_proxy = false` add `terraform_data.k3s_control_plane_kube_proxy_verify`, `terraform_data.k3s_agent_kube_proxy_reconcile`, and `terraform_data.k3s_robot_agent_kube_proxy_reconcile` before `terraform_data.kustomization` with zero Hetzner server replacement. Already-converged control planes and static/Robot agents already off port `:10256` pass as a zero-restart no-op; clusters with default `enable_kube_proxy = true` or running RKE2 have zero diff. When `kubernetes_config_updates_use_kured_sentinel = true` deferred control-plane restarts during an in-place `true -> false` transition, `k3s_control_plane_kube_proxy_verify` fails closed until Kured reboots all control planes. Existing autoscaler nodes are not restarted in place by Terraform and must be recycled if transitioned in place ([issue #2288](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2288)).
