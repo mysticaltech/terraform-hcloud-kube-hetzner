@@ -280,6 +280,43 @@ moved {
   to   = terraform_data.agent_config
 }
 
+# Reconciles existing K3s static agents before kustomization rolls out Cilium
+# kube-proxy replacement so agents release TCP :10256 after control planes have
+# converged with disable-kube-proxy=true (#2288). Fresh agents are not active
+# yet at this phase and pass cleanly as a no-op before terraform_data.agents
+# bootstraps them.
+resource "terraform_data" "k3s_agent_kube_proxy_reconcile" {
+  for_each = { for k, v in local.agent_nodes : k => v if local.kubernetes_distribution == "k3s" && !var.enable_kube_proxy }
+
+  triggers_replace = {
+    agent_id          = module.agents[each.key].id
+    enable_kube_proxy = tostring(var.enable_kube_proxy)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.agent_ips[each.key]
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [local.k3s_agent_kube_proxy_reconcile_script]
+  }
+
+  depends_on = [
+    terraform_data.k3s_control_plane_kube_proxy_verify,
+    terraform_data.agent_config,
+    terraform_data.tailscale_agents,
+  ]
+}
+
 resource "terraform_data" "agents" {
   for_each = local.agent_nodes
 

@@ -834,6 +834,38 @@ moved {
   to   = terraform_data.control_planes
 }
 
+resource "terraform_data" "k3s_control_plane_kube_proxy_verify" {
+  for_each = { for k, v in local.control_plane_nodes : k => v if local.kubernetes_distribution == "k3s" && !var.enable_kube_proxy }
+
+  triggers_replace = {
+    control_plane_id  = module.control_planes[each.key].id
+    enable_kube_proxy = tostring(var.enable_kube_proxy)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.control_plane_ips[each.key]
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [local.k3s_control_plane_kube_proxy_verify_script]
+  }
+
+  depends_on = [
+    terraform_data.first_control_plane,
+    terraform_data.control_plane_config,
+    terraform_data.control_planes,
+  ]
+}
+
 resource "terraform_data" "control_plane_os_update_services" {
   for_each = local.control_plane_nodes
 

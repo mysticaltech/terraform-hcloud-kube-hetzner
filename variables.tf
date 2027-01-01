@@ -2359,6 +2359,13 @@ variable "haproxy_additional_proxy_protocol_ips" {
   }
 }
 
+variable "haproxy_trust_node_public_ips" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Opt-in: append every active static control-plane and agent node's public IPv4 (/32) and IPv6 (/128) to HAProxy's proxy-protocol allowlist alongside 127.0.0.1/32, 10.0.0.0/8, and haproxy_additional_proxy_protocol_ips. Useful with Cilium + enable_kube_proxy = true on public-IP nodes where same-node NodePort hairpin masquerades to the node's public IP. WARNING: HAProxy requires a PROXY protocol header on every connection from listed peers, so plain non-PROXY HTTP/TLS from those node IPs to HAProxy will be rejected."
+}
+
 variable "haproxy_version" {
   type        = string
   default     = null

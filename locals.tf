@@ -2006,6 +2006,56 @@ EOT
     }
   }
 
+  k3s_control_plane_kube_proxy_verify_script = <<-EOT
+    set -euo pipefail
+    if ! systemctl is-active --quiet k3s; then
+      echo "ERROR: k3s.service is not active on this control plane while verifying enable_kube_proxy=false." >&2
+      exit 1
+    fi
+    if ! command -v ss >/dev/null 2>&1; then
+      echo "WARN: ss is unavailable; skipping TCP :10256 embedded kube-proxy check." >&2
+      exit 0
+    fi
+    for _ in $(seq 1 30); do
+      if ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
+        echo "Control plane k3s has released TCP :10256 (disable-kube-proxy active)."
+        exit 0
+      fi
+      sleep 2
+    done
+    echo "ERROR: k3s on this control plane is still listening on TCP :10256 (embedded kube-proxy is still active)." >&2
+    echo "If kubernetes_config_updates_use_kured_sentinel=true deferred restarts, wait for Kured to reboot all control planes (or restart k3s) and re-run terraform apply before agents and Cilium reconcile." >&2
+    exit 1
+  EOT
+
+  k3s_agent_kube_proxy_reconcile_script = <<-EOT
+    set -euo pipefail
+    if ! systemctl is-active --quiet k3s-agent; then
+      echo "k3s-agent is not active yet; initial bootstrap will inherit disable-kube-proxy=true from the control plane."
+      exit 0
+    fi
+    if ! command -v ss >/dev/null 2>&1; then
+      echo "WARN: ss is unavailable; restarting k3s-agent to pick up disable-kube-proxy=true." >&2
+      systemctl restart k3s-agent
+      exit 0
+    fi
+    if ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
+      echo "k3s-agent already has embedded kube-proxy disabled (TCP :10256 not held by k3s); no restart needed."
+      exit 0
+    fi
+    echo "k3s-agent is still running embedded kube-proxy on TCP :10256; restarting k3s-agent to pick up disable-kube-proxy=true..."
+    systemctl restart k3s-agent
+    for _ in $(seq 1 30); do
+      if systemctl is-active --quiet k3s-agent && ! ss -tlnHp '( sport = :10256 )' 2>/dev/null | grep -Eq 'users:\(\("k3s'; then
+        echo "k3s-agent restarted and released TCP :10256."
+        exit 0
+      fi
+      sleep 2
+    done
+    echo "ERROR: k3s-agent is still listening on TCP :10256 after restart. Ensure every k3s control-plane supervisor has restarted with disable-kube-proxy: true before re-running terraform apply." >&2
+    exit 1
+  EOT
+
   use_existing_network = var.existing_network != null
 
   use_nat_router = var.nat_router != null
@@ -3273,8 +3323,16 @@ additionalTolerations:
 
   hetzner_ccm_values = module.values_merger_hetzner_ccm.values
 
+  haproxy_node_public_proxy_protocol_ips = var.haproxy_trust_node_public_ips ? distinct(compact(concat(
+    [for v in values(module.control_planes) : v.ipv4_address != null && v.ipv4_address != "" ? "${v.ipv4_address}/32" : null],
+    [for v in values(module.control_planes) : v.ipv6_address != null && v.ipv6_address != "" ? "${v.ipv6_address}/128" : null],
+    [for v in values(module.agents) : v.ipv4_address != null && v.ipv4_address != "" ? "${v.ipv4_address}/32" : null],
+    [for v in values(module.agents) : v.ipv6_address != null && v.ipv6_address != "" ? "${v.ipv6_address}/128" : null],
+  ))) : []
+
   # Matching transport peers must send PROXY protocol; this is not optional
-  # forwarded-header trust. Do not automatically add node or CDN networks.
+  # forwarded-header trust. Do not automatically add node or CDN networks unless
+  # explicitly opted in via haproxy_trust_node_public_ips.
   haproxy_values_default = <<EOT
 controller:
   kind: "Deployment"
@@ -3290,10 +3348,11 @@ controller:
 %{if !local.using_klipper_lb}
     proxy-protocol: "${join(
   ", ",
-  concat(
+  distinct(concat(
     ["127.0.0.1/32", "10.0.0.0/8"],
+    local.haproxy_node_public_proxy_protocol_ips,
     var.haproxy_additional_proxy_protocol_ips
-  )
+  ))
 )}"
 %{endif}
   service:

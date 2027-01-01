@@ -88,3 +88,29 @@ resource "terraform_data" "extra_robot_nodes" {
     hcloud_network_subnet.vswitch_subnet
   ]
 }
+
+resource "terraform_data" "k3s_robot_agent_kube_proxy_reconcile" {
+  for_each = { for k, v in local.extra_robot_nodes_by_index : k => v if local.kubernetes_distribution == "k3s" && !var.enable_kube_proxy }
+
+  triggers_replace = {
+    host              = each.value.host
+    enable_kube_proxy = tostring(var.enable_kube_proxy)
+  }
+
+  connection {
+    type        = "ssh"
+    user        = each.value.ssh_user
+    host        = each.value.host
+    port        = each.value.ssh_port
+    private_key = each.value.ssh_private_key_effective
+  }
+
+  provisioner "remote-exec" {
+    inline = [local.k3s_agent_kube_proxy_reconcile_script]
+  }
+
+  depends_on = [
+    terraform_data.k3s_control_plane_kube_proxy_verify,
+    terraform_data.extra_robot_nodes,
+  ]
+}

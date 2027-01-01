@@ -20,9 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import render_harness as render
 
 
-def controller_config(additional=(), klipper=False):
+def controller_config(additional=(), klipper=False, node_public_ips=()):
     values = render.base_render_vars()
     values["var"]["haproxy_additional_proxy_protocol_ips"] = list(additional)
+    values["local"]["haproxy_node_public_proxy_protocol_ips"] = list(node_public_ips)
     values["local"]["using_klipper_lb"] = klipper
     with tempfile.TemporaryDirectory(prefix="kh-haproxy-render-") as directory:
         scratch = render.TerraformScratch(Path(directory), values)
@@ -113,6 +114,10 @@ frontend ingress
         self.assertEqual(controller_config()["config"]["proxy-protocol"], "127.0.0.1/32, 10.0.0.0/8")
         self.assertEqual(controller_config(["203.0.113.10/32", "2001:db8::10/128"])["config"]["proxy-protocol"],
                          "127.0.0.1/32, 10.0.0.0/8, 203.0.113.10/32, 2001:db8::10/128")
+        self.assertEqual(
+            controller_config(["203.0.113.10/32"], node_public_ips=["198.51.100.10/32", "203.0.113.10/32"])["config"]["proxy-protocol"],
+            "127.0.0.1/32, 10.0.0.0/8, 198.51.100.10/32, 203.0.113.10/32",
+        )
         self.assertNotIn("proxy-protocol", controller_config(klipper=True)["config"])
 
     def test_native_trusted_and_untrusted_transport_sources(self):
