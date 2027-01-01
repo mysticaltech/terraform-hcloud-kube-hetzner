@@ -17,7 +17,20 @@ hcloud loadbalancer describe k3s-traefik  # Check LB
 
 For intermittent TLS failures with HAProxy behind a PROXY-protocol load balancer,
 see [HAProxy transport-peer diagnosis](haproxy-proxy-protocol.md). Verify the
-socket source address before changing trusted CIDRs or Cilium settings.
+socket source address before changing trusted CIDRs (such as
+`haproxy_additional_proxy_protocol_ips` or opt-in
+`haproxy_trust_node_public_ips`) or Cilium settings.
+
+## K3s `enable_kube_proxy = false` Transition Fails on Port `:10256`
+
+When transitioning an existing K3s cluster to `enable_kube_proxy = false` with
+`kubernetes_config_updates_use_kured_sentinel = true`,
+`terraform_data.k3s_control_plane_kube_proxy_verify` intentionally fails closed
+if control-plane `k3s` processes are still listening on TCP `:10256` (because
+Kured has not rebooted them yet). Wait for Kured to reboot all control planes
+(or restart `k3s` one control plane at a time), then re-run `terraform apply` so
+static/Robot agents release `:10256` before Cilium rolls out. See
+[K3s agents and kube-proxy](cilium-upgrades.md#k3s-agents-and-kube-proxy).
 
 ## SSH Troubleshooting
 

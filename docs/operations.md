@@ -128,7 +128,46 @@ For an in-place resize, drain only the node being changed, resize it, verify it 
 
 Two existing deletion safeguards are independent: `delete_protection = true` on a `control_plane_nodepools` or `agent_nodepools` entry (or per-node `nodes.<key>.delete_protection = true` override, where `null` inherits the pool default) protects its servers; `enable_delete_protection = { volume = true }` protects managed Hetzner Volumes. Current hcloud provider deletion paths do not automatically lift those protections ([upstream tracking issue](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206)). Server protection alone does not protect its volume, and neither option blocks resize poweroff or makes a whole apply/destroy atomic. The provider can detach a protected volume before its deletion is rejected. The provider version matters because the module specifies a minimum, not an exact pin.
 
-Managed Longhorn Volumes follow the agent resource key. Removing that key or removing its dedicated-volume configuration plans volume deletion; a same-key server replacement does not necessarily replace the Volume, so inspect both resources. A preserved or externally managed disk is not a guarantee that Longhorn will reuse its replicas on a different node identity. Stable storage ownership and automatic drain/resize orchestration are not implemented; [issue #2299](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2299) tracks this gap.
+Managed Longhorn Volumes follow the agent resource key. Removing that key or removing its dedicated-volume configuration plans volume deletion; a same-key server replacement does not necessarily replace the Volume, so inspect both resources. A preserved or externally managed disk is not a guarantee that Longhorn will reuse its replicas on a different node identity.
+
+#### Opt-in destroy-time drain guard (`agent_drain_on_destroy`)
+
+`agent_drain_on_destroy` defaults to `null`, which creates zero extra resources and produces zero diff on existing clusters. When you want Terraform itself to guard static agent scale-downs or replacements against undrained Longhorn/PDB disruptions, enable it explicitly:
+
+```hcl
+agent_drain_on_destroy = {
+  enabled         = true
+  timeout_seconds = 300
+  evict_longhorn  = true
+  delete_node     = true
+}
+```
+
+When `enabled = true`, destroying or replacing a static agent (or its attached Longhorn/extra Hetzner volumes) triggers `terraform_data.agent_drain_on_destroy` on the first control plane before Terraform deletes the server or volumes. It serializes parallel destroys via `flock`, verifies `/readyz` is reachable, cordons the node, disables Longhorn scheduling and waits for replica eviction (when Longhorn is present and `evict_longhorn = true`), runs a PodDisruptionBudget-respecting `kubectl drain` (no `--force`, failing closed on timeout or PDB blocks), and optionally deletes the Kubernetes Node object (`delete_node = true`).
+
+To disarm safely before a full cluster destroy (`scripts/destroy.sh` / `terraform destroy`) or before removing the `agent_drain_on_destroy` block:
+
+1. Set `agent_drain_on_destroy = { enabled = false }` and run `terraform apply` (this updates `terraform_data.agent_drain_on_destroy` inputs in place with zero drain).
+2. Run your cluster destroy, or remove the block / set `agent_drain_on_destroy = null` in a follow-up apply.
+
+#### Serial one-node-at-a-time resize or replacement (`scripts/roll-node.sh`)
+
+For in-place `server_type` resizes (which Hetzner power-cycles) or serial immutable node replacements (`--replace`) without parallel disruption, use `scripts/roll-node.sh` from your cluster's Terraform root:
+
+```sh
+# Preview serial roll for one nodepool (dry-run is the default)
+/path/to/kube-hetzner/scripts/roll-node.sh --nodepool agent-small --dry-run
+
+# Execute serial in-place resize after updating server_type in kube.tf
+/path/to/kube-hetzner/scripts/roll-node.sh --nodepool agent-small --execute --kubeconfig clustername_kubeconfig.yaml
+
+# Execute serial immutable replacement across all static agents
+/path/to/kube-hetzner/scripts/roll-node.sh --all-agents --replace --execute --kubeconfig clustername_kubeconfig.yaml --final-apply
+```
+
+Supported selectors include `--nodepool <name>`, `--node <k8s-node-name>`, `--target <tf-address>`, `--all-agents`, `--all-control-planes`, and `--all` (agents always roll before control planes; `--replace` refuses to replace a sole control plane to protect etcd). Before mutating each node, the script verifies `/readyz` and all nodes `Ready`, cordons the node, evicts Longhorn replicas on agents (unless `--skip-longhorn-evict`), runs a PDB-respecting `kubectl drain`, applies the targeted Terraform/OpenTofu update, waits for the node to return `Ready`, and restores scheduling/uncordons on in-place updates before moving to the next node.
+
+For staged public-cluster to `nat_router` migrations without concurrent node power-cycles, use `nat_router.retain_node_public_ips` with `scripts/migrate-to-nat-router.sh`; see [Private-network egress](private-network-egress.md#staged-migration-from-a-public-cluster-to-nat_router).
 
 ### Autoscaling
 

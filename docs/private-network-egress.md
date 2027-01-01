@@ -9,3 +9,38 @@ Starting with this module version:
 - The route uses a higher metric so the public interface continues to be preferred on mixed deployments.
 
 No manual `ip route add` commands are needed after reboots or DHCP renewals. If you roll your own images or bootstrap logic, make sure an equivalent persistent route exists or the nodes will lose outbound connectivity the next time the DHCP lease renews.
+
+## Staged migration from a public cluster to `nat_router`
+
+Switching an existing public cluster directly to `nat_router` causes Hetzner Cloud's `updatePublicNet` API to power-cycle every static node concurrently while removing public IPs. To migrate serially without cluster-wide downtime or losing node egress before private routing is persisted:
+
+### Phase 1: Provision the NAT router and persist private fallback routes
+
+Add `nat_router` with `retain_node_public_ips = true` (and `enable_control_plane_load_balancer = true`, unless `node_transport_mode = "tailscale"` provides the API/kubeconfig path), then apply:
+
+```hcl
+enable_control_plane_load_balancer = true
+
+nat_router = {
+  server_type            = "cax21"
+  location               = "nbg1"
+  retain_node_public_ips = true
+}
+```
+
+```sh
+terraform apply
+```
+
+This deploys the NAT router(s) and attaches the `0.0.0.0/0` network route while keeping every existing static node's public IP online (zero node reboots). It also runs `terraform_data.nat_router_cp_route_reconcile` and `terraform_data.nat_router_agent_route_reconcile` over the NAT bastion to persist the NetworkManager private fallback default route (`0.0.0.0/0` via the private virtual gateway with metric `30000`) and verify NAT gateway reachability before any public IP is withdrawn.
+
+### Phase 2: Migrate nodes serially with `scripts/migrate-to-nat-router.sh`
+
+Set `retain_node_public_ips = false` (or remove the attribute) in your configuration, preview the sequence with `--dry-run`, and execute the serial migration:
+
+```sh
+/path/to/kube-hetzner/scripts/migrate-to-nat-router.sh --dry-run
+/path/to/kube-hetzner/scripts/migrate-to-nat-router.sh --execute --kubeconfig clustername_kubeconfig.yaml --ssh-key ~/.ssh/id_ed25519 --final-apply
+```
+
+`scripts/migrate-to-nat-router.sh` migrates one static node at a time (agents first with `kubectl cordon` and `kubectl drain --ignore-daemonsets --delete-emptydir-data`, then control planes), verifying private SSH via the NAT bastion, the private default route, live DNS/HTTPS egress, and Kubernetes API `/readyz` plus all nodes `Ready` after each node before proceeding. Pass `--final-apply` (or run a final untargeted `terraform apply`) to converge remaining firewall, RDNS, and reconciliation resources.
