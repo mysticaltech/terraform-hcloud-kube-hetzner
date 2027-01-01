@@ -907,6 +907,49 @@ def assert_kured_sentinel_host_path_contract(scratch: TerraformScratch) -> None:
     print_pass(label, "pod sentinel paths under /sentinel map to the host /var/run mount")
 
 
+def assert_upgrade_window_contract(scratch: TerraformScratch) -> None:
+    """system-upgrade-controller never opens a window that lacks days, startTime or endTime."""
+
+    label = "upgrade window"
+    every_day = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    full = {"days": ["monday"], "startTime": "22:00", "endTime": "23:00", "timeZone": "UTC"}
+    windows = (
+        full,
+        {**full, "days": []},
+        {**full, "startTime": "", "endTime": ""},
+        {**full, "days": [], "endTime": ""},
+        {**full, "days": [], "startTime": ""},
+        {**full, "startTime": "", "timeZone": ""},
+    )
+    for template_name in ("plans.yaml.tpl", "plans_rke2.yaml.tpl"):
+        template = hcl_string(REPO_ROOT / "templates" / template_name)
+        null_vars = hcl_value(
+            {"channel": "stable", "version": "", "disable_eviction": False, "drain": True, "upgrade_window": None}
+        )
+        null_manifest = json.loads(json.loads(scratch.console(f"jsonencode(templatefile({template}, {null_vars}))")))
+        for document in split_yaml_documents(null_manifest):
+            if "window" in scratch.decode_yaml_string(document)["spec"]:
+                fail(label, f"{template_name} unexpectedly rendered spec.window when upgrade_window is null")
+        for window in windows:
+            template_vars = hcl_value(
+                {"channel": "stable", "version": "", "disable_eviction": False, "drain": True, "upgrade_window": window}
+            )
+            manifest = json.loads(json.loads(scratch.console(f"jsonencode(templatefile({template}, {template_vars}))")))
+            expected = {
+                "days": window["days"] or every_day,
+                "startTime": window["startTime"] or "00:00",
+                "endTime": window["endTime"] or "23:59:59",
+            }
+            if window["timeZone"]:
+                expected["timeZone"] = window["timeZone"]
+            for document in split_yaml_documents(manifest):
+                actual = scratch.decode_yaml_string(document)["spec"].get("window")
+                if actual != expected:
+                    fail(label, f"{template_name} rendered {actual!r} for {window!r}, expected {expected!r}")
+
+    print_pass(label, "k3s and RKE2 plans always render days, startTime and endTime")
+
+
 def assert_tailscale_single_network_ccm_contract(scratch: TerraformScratch) -> None:
     """Single-network Tailscale clusters must keep CCM networking and private LB targets enabled."""
 
@@ -3170,37 +3213,85 @@ def assert_ssh_port_migration_contract(scratch: "TerraformScratch") -> None:
             fail(label, f"host ssh_port_reconcile missing safeguard {fragment!r}")
     if "nat_router_connection_contract[count.index].input.enable_sudo" not in nat_source:
         fail(label, "NAT router replace_triggered_by must not replace servers on ssh_port migration")
+    if "reconcile_sha=sha256(local.nat_router_reconcile_scripts[count.index])" not in nat_source:
+        fail(label, "NAT router nat_router_config triggers_replace must hash local.nat_router_reconcile_scripts")
 
     # Stateful provider-free plan check: verify replace_triggered_by attribute traversal
     # keeps NAT servers untouched on ssh_port changes and still replaces on enable_sudo
-    # or ssh_authorized_keys_sha changes.
+    # or ssh_authorized_keys_sha changes, AND toggling enable_ssh_port_reconcile triggers
+    # nat_router_config replacement without replacing nat_router (#2331).
+    reconcile_tpl_hcl = hcl_string(REPO_ROOT / "templates/nat-router-reconcile.sh.tpl")
     with tempfile.TemporaryDirectory() as directory:
         state_dir = Path(directory)
         (state_dir / "main.tf").write_text(
-            """
-variable "ssh_port" { default = 22 }
-variable "enable_sudo" { default = false }
-variable "keys_sha" { default = "abc" }
+            f"""
+variable "ssh_port" {{ default = 22 }}
+variable "enable_sudo" {{ default = false }}
+variable "keys_sha" {{ default = "abc" }}
+variable "enable_ssh_port_reconcile" {{ default = false }}
+variable "enable_redundancy" {{ default = true }}
+variable "hcloud_token" {{
+  default   = "dummy-token-for-sensitivity-test"
+  sensitive = true
+}}
+variable "vip_auth_pass" {{
+  default   = "12345678"
+  sensitive = true
+}}
 
-resource "terraform_data" "nat_router_connection_contract" {
+locals {{
+  reconcile_script = templatefile({reconcile_tpl_hcl}, {{
+    ssh_port                   = var.ssh_port
+    ssh_additional_ports       = []
+    enable_ssh_port_reconcile  = var.enable_ssh_port_reconcile
+    ssh_max_auth_tries         = 3
+    enable_sudo                = var.enable_sudo
+    has_dns_servers            = false
+    dns_servers                = []
+    private_network_ipv4_range = "10.0.0.0/16"
+    cp_lb_private_ip           = ""
+    kubernetes_api_port        = 6443
+    enable_cp_lb_port_forward  = false
+    enable_redundancy          = var.enable_redundancy
+    my_private_ip              = "10.0.1.2"
+    peer_private_ips           = var.enable_redundancy ? ["10.0.1.3"] : []
+    priority                   = 150
+    nat_gateway_ip             = "10.0.1.1"
+    vip_auth_pass              = var.enable_redundancy ? var.vip_auth_pass : ""
+    network_id                 = "12345"
+    cluster_name               = "test"
+    hcloud_token               = var.enable_redundancy ? var.hcloud_token : ""
+  }})
+}}
+
+resource "terraform_data" "nat_router_connection_contract" {{
   count = 1
-  input = {
+  input = {{
     ssh_port                = var.ssh_port
     enable_sudo             = var.enable_sudo
     ssh_authorized_keys_sha = var.keys_sha
-  }
-}
+  }}
+}}
 
-resource "terraform_data" "nat_router" {
+resource "terraform_data" "nat_router" {{
   count = 1
   input = "router-v1"
-  lifecycle {
+  lifecycle {{
     replace_triggered_by = [
       terraform_data.nat_router_connection_contract[count.index].input.enable_sudo,
       terraform_data.nat_router_connection_contract[count.index].input.ssh_authorized_keys_sha,
     ]
-  }
-}
+  }}
+}}
+
+resource "terraform_data" "nat_router_config" {{
+  count = 1
+  triggers_replace = {{
+    server_id     = terraform_data.nat_router[count.index].id
+    config_sha    = sha256("static-cloudinit-baseline")
+    reconcile_sha = sha256(local.reconcile_script)
+  }}
+}}
 """,
             encoding="utf-8",
         )
@@ -3226,6 +3317,26 @@ resource "terraform_data" "nat_router" {
             data = json.loads(shown.stdout)
             return {rc["address"]: rc["change"]["actions"] for rc in data.get("resource_changes", [])}
 
+        noop_actions = plan_actions()
+        if noop_actions.get("terraform_data.nat_router_config[0]") != ["no-op"]:
+            fail(label, f"unchanged NAT config unexpectedly planned replacement: {noop_actions!r}")
+        reconcile_toggle_actions = plan_actions("-var=enable_ssh_port_reconcile=true")
+        if reconcile_toggle_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
+            fail(label, f"enable_ssh_port_reconcile toggle unexpectedly altered nat_router: {reconcile_toggle_actions!r}")
+        if sorted(reconcile_toggle_actions.get("terraform_data.nat_router_config[0]", [])) != ["create", "delete"]:
+            fail(label, f"enable_ssh_port_reconcile toggle failed to trigger nat_router_config replacement (#2331): {reconcile_toggle_actions!r}")
+        # Apply enable_ssh_port_reconcile=true and verify reverse toggle (true -> false) also triggers nat_router_config cleanly.
+        res = subprocess.run(
+            ["terraform", "apply", "-auto-approve", "-input=false", "-no-color", "-var=enable_ssh_port_reconcile=true"],
+            cwd=state_dir, env=tf_env, text=True, capture_output=True,
+        )
+        if res.returncode != 0:
+            fail(label, f"stateful apply with enable_ssh_port_reconcile=true failed: {res.stdout}{res.stderr}")
+        reverse_toggle_actions = plan_actions("-var=enable_ssh_port_reconcile=false")
+        if reverse_toggle_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
+            fail(label, f"reverse enable_ssh_port_reconcile toggle unexpectedly altered nat_router: {reverse_toggle_actions!r}")
+        if sorted(reverse_toggle_actions.get("terraform_data.nat_router_config[0]", [])) != ["create", "delete"]:
+            fail(label, f"reverse enable_ssh_port_reconcile toggle failed to trigger nat_router_config replacement (#2331): {reverse_toggle_actions!r}")
         ssh_port_actions = plan_actions("-var=ssh_port=2222")
         if ssh_port_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
             fail(label, f"ssh_port change unexpectedly altered nat_router: {ssh_port_actions!r}")
@@ -3366,6 +3477,7 @@ def main() -> int:
         assert_secrets_encryption_lifecycle_contract()
         assert_config_update_bootstrap_contract(scratch)
         assert_kured_sentinel_host_path_contract(scratch)
+        assert_upgrade_window_contract(scratch)
         assert_tailscale_single_network_ccm_contract(scratch)
         assert_opensuse_ssh_cloudinit_contract()
         assert_baked_selinux_package_contract()

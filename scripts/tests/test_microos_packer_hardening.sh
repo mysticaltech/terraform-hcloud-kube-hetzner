@@ -27,8 +27,8 @@ require_text 'filebase64("${path.root}/scripts/verify-microos-image.sh")' 'Micro
 require_text 'filebase64("${path.root}/scripts/install-verified-rancher-rpm.sh")' 'verified Rancher RPM installer is not embedded'
 require_text 'filebase64("${path.root}/scripts/verify-rancher-rpm.sh")' 'verified Rancher RPM verifier is not embedded'
 
-require_text '5bccc26b5e5e33a573473664f4db0a1363354bd7d576b0d414694194092754f7' 'reviewed x86 MicroOS image digest is missing'
-require_text '7eb550662ca099ab8abb9cae2b008b7958fc2c638a1d0c981c3174e97b699306' 'reviewed ARM MicroOS image digest is missing'
+require_text '895a96e78f3398b12041863f3a2e11789f8ab545d043476730ee55799b44d872' 'reviewed x86 MicroOS image digest is missing'
+require_text '7aab5f6c489d4b0f56d01b65acfe7c3e69cd126213e77227a66e56a4f5c7b5e9' 'reviewed ARM MicroOS image digest is missing'
 require_text 'aaaf5a0632d77db8c5808c6d1097167c934602639d628526c1ec0bd9cb2dd745' 'reviewed k3s-selinux MicroOS RPM digest is missing'
 require_text '0c3b1184293a2f47482d6333aa183b91ed9351889925b55760208a37a1f68a39' 'reviewed rke2-selinux MicroOS RPM digest is missing'
 
@@ -261,9 +261,9 @@ explicit_official_x86_digest="$(printf 'local.opensuse_microos_x86_expected_sha2
   -var "opensuse_microos_x86_mirror_link=$official_x86_url" "$template")"
 explicit_official_arm_digest="$(printf 'local.opensuse_microos_arm_expected_sha256_computed\n' | "$packer_bin" console \
   -var "opensuse_microos_arm_mirror_link=$official_arm_url" "$template")"
-[[ "$explicit_official_x86_digest" == 5bccc26b5e5e33a573473664f4db0a1363354bd7d576b0d414694194092754f7 ]] \
+[[ "$explicit_official_x86_digest" == 895a96e78f3398b12041863f3a2e11789f8ab545d043476730ee55799b44d872 ]] \
   || fail 'explicit legacy x86 official URL no longer selects official digest mode'
-[[ "$explicit_official_arm_digest" == 7eb550662ca099ab8abb9cae2b008b7958fc2c638a1d0c981c3174e97b699306 ]] \
+[[ "$explicit_official_arm_digest" == 7aab5f6c489d4b0f56d01b65acfe7c3e69cd126213e77227a66e56a4f5c7b5e9 ]] \
   || fail 'explicit legacy ARM official URL no longer selects official digest mode'
 
 custom_x86_image_digest=3333333333333333333333333333333333333333333333333333333333333333

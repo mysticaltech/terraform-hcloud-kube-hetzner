@@ -239,7 +239,7 @@ stop condition, not a warning.
 
 ### Logic
 - [ ] Changes are correct
-- [ ] Edge cases handled
+- [ ] Edge cases handled (including Terraform 1.10.x non-short-circuiting `||`/`&&` in nullable variable `validation` blocks — use nested ternaries `x == null ? true : (...)`)
 - [ ] No regressions introduced
 - [ ] Tests pass
 
@@ -476,7 +476,7 @@ git fetch origin pull/<num>/head:pr-<num>
 test "$(git rev-parse pr-<num>)" = "$pr_head"   # stop if the PR moved
 
 # 2. Create an isolated integration branch from the target or release-candidate train
-git worktree add -b codex/integrate-pr-<num> ../kh-pr-<num>-adapt origin/<train>
+git worktree add -b integrate/pr-<num> ../kh-pr-<num>-adapt origin/<train>
 cd ../kh-pr-<num>-adapt
 
 # 3. Merge THEIR exact branch first (preserves PR identity, commits, and authorship)
@@ -486,8 +486,8 @@ git merge --no-ff pr-<num> -m "Merge PR #<num> into <train>"
 # 5. Verify: terraform fmt / validate / plan (and the structural plan-diff proxy when relevant)
 
 # 6. Push the integration branch and promote it through a PR with a MERGE COMMIT
-git push -u origin codex/integrate-pr-<num>
-gh pr create --base <train> --head codex/integrate-pr-<num> --title "..." --body "..."
+git push -u origin integrate/pr-<num>
+gh pr create --base <train> --head integrate/pr-<num> --title "..." --body "..."
 gh pr merge <integration-pr> --merge --delete-branch
 ```
 

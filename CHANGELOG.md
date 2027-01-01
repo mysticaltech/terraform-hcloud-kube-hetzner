@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **`system_upgrade_schedule_window` with `startTime`/`endTime` but no `days`**: System Upgrade Controller never opened that window, so no upgrades ran. They now run every day inside the window after the next apply, which replays `terraform_data.kustomization`/`rke2_kustomization` and `post_install_readiness`/`rke2_post_install_readiness` with zero HCloud infrastructure replacement. A cluster that has fallen behind goes straight to the configured channel or version, and Kubernetes upgrades must not skip minor versions, so check the running version before applying ([PR #2330](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/pull/2330)).
+- **Existing NAT router clusters**: Adding `reconcile_sha` to `terraform_data.nat_router_config.triggers_replace` triggers a one-time idempotent `terraform_data.nat_router_config` replay on apply with zero Hetzner server replacement and zero `nat_router_await_cloud_init` replay; on redundant NAT pairs/trios `keepalived` restarts briefly, so apply in a maintenance window or one router at a time if zero-blip egress matters ([issue #2331](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2331)).
+- **Traefik security advisory**: The reviewed default Traefik chart remains on `42.4.3` (Proxy `v3.7.20`) to preserve Gateway API `v1.4.1` and Cilium compatibility without forcing a breaking CRD jump to Gateway API `v1.7.0` (required by Traefik chart `43.x` / Proxy `v3.8.x`). Because Traefik Proxy `v3.7.21` and `v3.7.23` fix 7 high-severity CVEs (`GHSA-h422-c34x-hh7w`, `GHSA-m3gr-xf9r-m4pm`, `GHSA-mr26-95m4-7g93`, `GHSA-wggr-xpvg-397w`, `GHSA-7vpc-68c2-vjw4`, `GHSA-h7j7-gm2j-mq6j`, `GHSA-jh7r-pf92-7jp8`), operators using Traefik on chart `42.4.3` are strongly encouraged to set `traefik_image_tag = "v3.7.23"` and review [Traefik v3.7 migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/).
+
+### 🔒 Security
+
+- Added official `amd64` and `arm64` SHA-256 digests for `v1.36.8+k3s1`, `v1.35.12+k3s1`, `v1.36.8+rke2r1`, and `v1.35.12+rke2r1` so operators can pin them via `k3s_bootstrap_version` / `rke2_bootstrap_version` or exact version overrides without altering existing channel manifests.
+- Refreshed GPG-verified openSUSE MicroOS Tumbleweed x86 (2026-12-30) and ARM (2026-12-24) rolling appliance SHA-256 pins (`packer-template/hcloud-microos-snapshots.pkr.hcl` and `packer-template/security-bundle.sha256`).
+
+### 🐛 Bug Fixes
+
+- `system_upgrade_schedule_window` no longer fails the plan when `startTime` or `endTime` is omitted (or `timeZone` is `""`); omitted `days` now defaults to every day and omitted `startTime`/`endTime` default to `00:00`/`23:59:59` across both K3s and RKE2 upgrade plans ([PR #2330](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/pull/2330); thanks `@Neaj-Morshad-101`).
+- `terraform_data.nat_router_config` now hashes the rendered `templates/nat-router-reconcile.sh.tpl` (`reconcile_sha`) in `triggers_replace` so toggling `enable_ssh_port_reconcile` on an existing NAT router cluster (or shipping future reconcile script updates) reliably triggers NAT router reconciliation without replacing NAT servers ([issue #2331](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2331); thanks `@yuxino`).
+
+### 📚 Documentation
+
+- Fixed `system_upgrade_schedule_window` field names in `docs/llms.md` (`startTime`, `endTime`, `timeZone`), synchronized variable/example/generated docs and release baseline references for `v3.4.1`, and refreshed maintainer skills (`.claude/skills/`).
+
 ## [3.4.0] - 2026-12-19
 
 ### ⚠️ Upgrade Notes
