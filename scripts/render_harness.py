@@ -3448,6 +3448,245 @@ def assert_autoscaler_hooks_and_raw_volumes_contract() -> None:
     )
 
 
+def assert_k3s_kube_proxy_and_haproxy_trust_contract() -> None:
+    """Verify K3s enable_kube_proxy=false agent reconciliation and opt-in HAProxy node public IP trust (#2288)."""
+
+    label = "K3s kube-proxy reconcile and HAProxy trust"
+    vars_norm = normalize_hcl(VARIABLES_TF.read_text(encoding="utf-8"))
+    cp_norm = normalize_hcl((REPO_ROOT / "control_planes.tf").read_text(encoding="utf-8"))
+    agents_tf = AGENTS_TF.read_text(encoding="utf-8")
+    agents_norm = normalize_hcl(agents_tf)
+    robot_norm = normalize_hcl((REPO_ROOT / "robot-nodes.tf").read_text(encoding="utf-8"))
+    init_tf = (REPO_ROOT / "init.tf").read_text(encoding="utf-8")
+
+    for fragment in ('variable"haproxy_trust_node_public_ips"', "type=bool", "default=false", "nullable=false"):
+        if fragment not in vars_norm:
+            fail(label, f"variables.tf missing haproxy_trust_node_public_ips fragment {fragment!r}")
+    if 'resource"terraform_data""k3s_control_plane_kube_proxy_verify"' not in cp_norm:
+        fail(label, "control_planes.tf missing k3s_control_plane_kube_proxy_verify")
+    if 'resource"terraform_data""k3s_agent_kube_proxy_reconcile"' not in agents_norm:
+        fail(label, "agents.tf missing k3s_agent_kube_proxy_reconcile")
+    if 'resource"terraform_data""k3s_robot_agent_kube_proxy_reconcile"' not in robot_norm:
+        fail(label, "robot-nodes.tf missing k3s_robot_agent_kube_proxy_reconcile")
+
+    # Verify agent reconcile does NOT depend on terraform_data.agents (would cycle with kustomization).
+    rec_start = agents_tf.index('resource "terraform_data" "k3s_agent_kube_proxy_reconcile"')
+    rec_end = agents_tf.index('resource "terraform_data" "agents"', rec_start)
+    rec_block = normalize_hcl(agents_tf[rec_start:rec_end])
+    if "terraform_data.agents" in rec_block:
+        fail(label, "k3s_agent_kube_proxy_reconcile must not depend on terraform_data.agents (dependency cycle)")
+    for dep in ("terraform_data.k3s_control_plane_kube_proxy_verify", "terraform_data.agent_config"):
+        if dep not in rec_block:
+            fail(label, f"k3s_agent_kube_proxy_reconcile missing dependency {dep}")
+
+    # Verify kustomization waits on all three kube-proxy reconcile/verify resources.
+    kust_start = init_tf.index('resource "terraform_data" "kustomization"')
+    kust_end = init_tf.index('resource "terraform_data" "agents_replacement_trigger"', kust_start)
+    kust_block = normalize_hcl(init_tf[kust_start:kust_end])
+    for dep in (
+        "terraform_data.k3s_control_plane_kube_proxy_verify",
+        "terraform_data.k3s_agent_kube_proxy_reconcile",
+        "terraform_data.k3s_robot_agent_kube_proxy_reconcile",
+    ):
+        if dep not in kust_block:
+            fail(label, f"kustomization missing dependency {dep}")
+
+    cp_script = extract_heredoc("k3s_control_plane_kube_proxy_verify_script")
+    agent_script = extract_heredoc("k3s_agent_kube_proxy_reconcile_script")
+    bash_syntax_check(f"{label} (cp verify)", cp_script)
+    bash_syntax_check(f"{label} (agent reconcile)", agent_script)
+    for fragment in (":10256", 'users:\\(\\(\\"k3s'):
+        if fragment.replace('\\"', '"') not in cp_script or fragment.replace('\\"', '"') not in agent_script:
+            fail(label, f"kube-proxy verify/reconcile script missing {fragment!r}")
+    if "systemctl restart k3s-agent" not in agent_script:
+        fail(label, "k3s_agent_kube_proxy_reconcile_script must restart k3s-agent when :10256 is still bound")
+
+    print_pass(
+        label,
+        "CP verify -> agent/robot reconcile -> kustomization ordering, :10256 guards, and haproxy_trust_node_public_ips verified",
+    )
+
+
+def assert_nat_router_staged_migration_contract() -> None:
+    """Verify staged public->NAT router migration with retain_node_public_ips and fail-closed guest route reconciler (#2283)."""
+
+    label = "NAT router staged migration contract"
+    vars_src = VARIABLES_TF.read_text(encoding="utf-8")
+    locals_norm = normalize_hcl(LOCALS_TF.read_text(encoding="utf-8"))
+    nat_tf = (REPO_ROOT / "nat-router.tf").read_text(encoding="utf-8")
+    nat_norm = normalize_hcl(nat_tf)
+
+    if "retain_node_public_ips = optional(bool, false)" not in vars_src:
+        fail(label, "variables.tf nat_router missing retain_node_public_ips = optional(bool, false)")
+    for fragment in (
+        "nat_router_retain_node_public_ips=var.nat_router!=null&&try(var.nat_router.retain_node_public_ips,false)",
+        "nat_router_force_private_nodes=local.use_nat_router&&!local.nat_router_retain_node_public_ips",
+    ):
+        if fragment not in locals_norm:
+            fail(label, f"locals.tf missing {fragment!r}")
+    for res in (
+        'resource"terraform_data""nat_router_cp_route_reconcile"',
+        'resource"terraform_data""nat_router_agent_route_reconcile"',
+        "for_each=local.nat_router_retain_node_public_ips?local.control_plane_nodes:{}",
+        "for_each=local.nat_router_retain_node_public_ips?{fork,vinlocal.agent_nodes:k=>vifv.network_id==0}:{}",
+        "host=module.control_planes[each.key].private_ipv4_address",
+        "host=module.agents[each.key].private_ipv4_address",
+        "data.hcloud_network.k3s.ip_range",
+    ):
+        if res not in nat_norm:
+            fail(label, f"nat-router.tf missing {res!r}")
+
+    route_script = extract_heredoc("nat_router_node_route_reconcile_script").replace("$$", "$")
+    bash_syntax_check(label, route_script)
+    for fragment in ("METRIC=30000", "0.0.0.0/0", "ipv4.never-default yes", "ping -c 1"):
+        if fragment not in route_script:
+            fail(label, f"nat_router_node_route_reconcile_script missing {fragment!r}")
+
+    print_pass(
+        label,
+        "retain_node_public_ips staging, bastion-verified NM route reconcilers, and primary-network filtering verified",
+    )
+
+
+def assert_agent_drain_on_destroy_contract() -> None:
+    """Verify opt-in agent_drain_on_destroy guard, safe disarm, flock serialization, and fail-closed Longhorn+PDB drain (#2299)."""
+
+    label = "agent_drain_on_destroy contract"
+    vars_src = VARIABLES_TF.read_text(encoding="utf-8")
+    agents_tf = AGENTS_TF.read_text(encoding="utf-8")
+
+    var_start = vars_src.index('variable "agent_drain_on_destroy"')
+    var_end = vars_src.index("\nvariable ", var_start + 1)
+    var_block = normalize_hcl(vars_src[var_start:var_end])
+    for fragment in (
+        "nullable=true",
+        "default=null",
+        "enabled=optional(bool,false)",
+        "timeout_seconds=optional(number,300)",
+        "evict_longhorn=optional(bool,true)",
+        "delete_node=optional(bool,true)",
+    ):
+        if fragment not in var_block:
+            fail(label, f"variable agent_drain_on_destroy missing {fragment!r}")
+
+    res_start = agents_tf.index('resource "terraform_data" "agent_drain_on_destroy"')
+    res_block = normalize_hcl(agents_tf[res_start:])
+    if "on_failure=continue" in res_block:
+        fail(label, "agent_drain_on_destroy must fail closed (must not set on_failure = continue)")
+    for fragment in (
+        "for_each=var.agent_drain_on_destroy!=null?local.agent_nodes:{}",
+        "agent_id=module.agents[each.key].id",
+        "when=destroy",
+        "module.agents",
+        "terraform_data.agents",
+        "hcloud_volume.longhorn_volume",
+        "hcloud_volume.attached_agent_volume",
+        "terraform_data.control_planes",
+        "hcloud_server.nat_router",
+    ):
+        if fragment not in res_block:
+            fail(label, f"agent_drain_on_destroy resource missing {fragment!r}")
+
+    drain_body = extract_heredoc("agent_drain_on_destroy_script_body").replace("$$", "$")
+    bash_syntax_check(label, drain_body)
+    for fragment in (
+        "flock -w",
+        "/readyz",
+        "cordon",
+        "nodes.longhorn.io",
+        "evictionRequested",
+        "replicas.longhorn.io",
+        "drain",
+        "--ignore-daemonsets",
+        "--delete-emptydir-data",
+    ):
+        if fragment not in drain_body:
+            fail(label, f"agent_drain_on_destroy_script_body missing {fragment!r}")
+    for forbidden in ("--force", "--disable-eviction"):
+        if forbidden in drain_body:
+            fail(label, f"agent_drain_on_destroy_script_body must not bypass PDB/safety with {forbidden!r}")
+
+    # Stateful provider-free check: default null creates 0 guards, arming creates 1 per agent,
+    # disarming { enabled = false } updates in-place (zero destroy/drain), and removing an agent
+    # destroys only that agent's guard.
+    with tempfile.TemporaryDirectory(prefix="kh-drain-state-") as directory:
+        state_dir = Path(directory)
+        (state_dir / "main.tf").write_text(
+            """
+variable "agent_keys" {
+  type    = set(string)
+  default = ["0-0-agent", "0-1-agent"]
+}
+
+variable "agent_drain_on_destroy" {
+  nullable = true
+  default  = null
+  type = object({
+    enabled         = optional(bool, false)
+    timeout_seconds = optional(number, 300)
+    evict_longhorn  = optional(bool, true)
+    delete_node     = optional(bool, true)
+  })
+}
+
+resource "terraform_data" "agent_server" {
+  for_each = var.agent_keys
+  input    = each.key
+}
+
+resource "terraform_data" "agent_drain_on_destroy" {
+  for_each = var.agent_drain_on_destroy != null ? var.agent_keys : toset([])
+  triggers_replace = {
+    agent_id = terraform_data.agent_server[each.key].id
+  }
+  input = {
+    enabled = coalesce(var.agent_drain_on_destroy.enabled, false)
+    timeout = coalesce(var.agent_drain_on_destroy.timeout_seconds, 300)
+  }
+}
+""",
+            encoding="utf-8",
+        )
+        tf_env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "TMPDIR"}}
+        tf_env.update(TF_CLI_CONFIG_FILE="/dev/null", TF_IN_AUTOMATION="1")
+
+        def run_tf(*args: str) -> subprocess.CompletedProcess[str]:
+            res = subprocess.run(["terraform", *args], cwd=state_dir, env=tf_env, text=True, capture_output=True)
+            if res.returncode != 0:
+                fail(label, f"terraform {' '.join(args)} failed: {res.stdout}{res.stderr}")
+            return res
+
+        def plan_actions(*extra: str) -> dict[str, list[str]]:
+            plan_file = state_dir / "plan.out"
+            run_tf("plan", "-input=false", "-no-color", f"-out={plan_file}", *extra)
+            shown = run_tf("show", "-json", str(plan_file))
+            data = json.loads(shown.stdout)
+            return {rc["address"]: rc["change"]["actions"] for rc in data.get("resource_changes", [])}
+
+        run_tf("init", "-input=false", "-no-color")
+        default_actions = plan_actions()
+        if any("agent_drain_on_destroy" in addr for addr in default_actions):
+            fail(label, f"default null agent_drain_on_destroy created unexpected resources: {default_actions!r}")
+
+        run_tf("apply", "-auto-approve", "-input=false", "-no-color", "-var=agent_drain_on_destroy={enabled=true}")
+        disarm_actions = plan_actions("-var=agent_drain_on_destroy={enabled=false}")
+        for key in ("0-0-agent", "0-1-agent"):
+            addr = f'terraform_data.agent_drain_on_destroy["{key}"]'
+            if disarm_actions.get(addr) != ["update"]:
+                fail(label, f"disarming agent_drain_on_destroy must update in-place without destroy: {addr}={disarm_actions.get(addr)!r}")
+
+        scale_actions = plan_actions("-var=agent_drain_on_destroy={enabled=true}", '-var=agent_keys=["0-0-agent"]')
+        if scale_actions.get('terraform_data.agent_drain_on_destroy["0-1-agent"]') != ["delete"]:
+            fail(label, f"scaling down agent must destroy its drain guard: {scale_actions!r}")
+        if scale_actions.get('terraform_data.agent_drain_on_destroy["0-0-agent"]') != ["no-op"]:
+            fail(label, f"surviving agent drain guard must remain no-op: {scale_actions!r}")
+
+    print_pass(
+        label,
+        "null default zero-diff, flock serialization, fail-closed Longhorn+PDB drain, and in-place disarm verified",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -3511,6 +3750,9 @@ def main() -> int:
         run_kustomization_path_checks(scratch)
         assert_ssh_port_migration_contract(scratch)
         assert_autoscaler_hooks_and_raw_volumes_contract()
+        assert_k3s_kube_proxy_and_haproxy_trust_contract()
+        assert_nat_router_staged_migration_contract()
+        assert_agent_drain_on_destroy_contract()
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1
