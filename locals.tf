@@ -1969,7 +1969,7 @@ EOT
           echo "ERROR: requested ${var.longhorn_v2_hugepages_2mi} 2MiB hugepages for Longhorn V2, got $actual_hp" >&2
           exit 1
         fi
-      '
+      ' || exit 1
     EOT
   ]
 
