@@ -37,6 +37,31 @@ locals {
     index => var.use_private_nat_router_bastion ? local.nat_router_ip[index] : hcloud_server.nat_router[index].ipv4_address
   }
 
+  nat_router_reconcile_scripts = [
+    for index in range(local.nat_router_replica_count) : templatefile("${path.module}/templates/nat-router-reconcile.sh.tpl", {
+      ssh_port                   = var.ssh_port
+      ssh_additional_ports       = var.ssh_additional_ports
+      enable_ssh_port_reconcile  = var.enable_ssh_port_reconcile
+      ssh_max_auth_tries         = var.ssh_max_auth_tries
+      enable_sudo                = var.nat_router.enable_sudo
+      has_dns_servers            = local.has_dns_servers
+      dns_servers                = var.dns_servers
+      private_network_ipv4_range = data.hcloud_network.k3s.ip_range
+      cp_lb_private_ip           = try(hcloud_load_balancer_network.control_plane[0].ip, "")
+      kubernetes_api_port        = var.kubernetes_api_port
+      enable_cp_lb_port_forward  = var.enable_control_plane_load_balancer && !var.control_plane_load_balancer_enable_public_network
+      enable_redundancy          = local.nat_router_is_redundant
+      my_private_ip              = local.nat_router_ip[index]
+      peer_private_ips           = local.nat_router_is_redundant ? [for peer_index in range(local.nat_router_replica_count) : local.nat_router_ip[peer_index] if peer_index != index] : []
+      priority                   = 150 - (index * 50)
+      nat_gateway_ip             = local.nat_gateway_ip
+      vip_auth_pass              = try(random_password.nat_router_vip_auth_pass[0].result, "")
+      network_id                 = data.hcloud_network.k3s.id
+      cluster_name               = var.cluster_name
+      hcloud_token               = var.nat_router_hcloud_token
+    })
+  ]
+
   nat_router_fail2ban_script = <<-EOT
 set -e
 
@@ -360,8 +385,9 @@ resource "terraform_data" "nat_router_config" {
   ]
 
   triggers_replace = {
-    server_id  = hcloud_server.nat_router[count.index].id
-    config_sha = sha256(data.cloudinit_config.nat_router_config[count.index].rendered)
+    server_id     = hcloud_server.nat_router[count.index].id
+    config_sha    = sha256(data.cloudinit_config.nat_router_config[count.index].rendered)
+    reconcile_sha = sha256(local.nat_router_reconcile_scripts[count.index])
   }
 
   connection {
@@ -385,28 +411,7 @@ resource "terraform_data" "nat_router_config" {
         "  fi",
         "}",
         "",
-        format("printf '%%s' '%s' | base64 -d | as_root", base64encode(templatefile("${path.module}/templates/nat-router-reconcile.sh.tpl", {
-          ssh_port                   = var.ssh_port
-          ssh_additional_ports       = var.ssh_additional_ports
-          enable_ssh_port_reconcile  = var.enable_ssh_port_reconcile
-          ssh_max_auth_tries         = var.ssh_max_auth_tries
-          enable_sudo                = var.nat_router.enable_sudo
-          has_dns_servers            = local.has_dns_servers
-          dns_servers                = var.dns_servers
-          private_network_ipv4_range = data.hcloud_network.k3s.ip_range
-          cp_lb_private_ip           = try(hcloud_load_balancer_network.control_plane[0].ip, "")
-          kubernetes_api_port        = var.kubernetes_api_port
-          enable_cp_lb_port_forward  = var.enable_control_plane_load_balancer && !var.control_plane_load_balancer_enable_public_network
-          enable_redundancy          = local.nat_router_is_redundant
-          my_private_ip              = local.nat_router_ip[count.index]
-          peer_private_ips           = local.nat_router_is_redundant ? [for peer_index in range(local.nat_router_replica_count) : local.nat_router_ip[peer_index] if peer_index != count.index] : []
-          priority                   = 150 - (count.index * 50)
-          nat_gateway_ip             = local.nat_gateway_ip
-          vip_auth_pass              = try(random_password.nat_router_vip_auth_pass[0].result, "")
-          network_id                 = data.hcloud_network.k3s.id
-          cluster_name               = var.cluster_name
-          hcloud_token               = var.nat_router_hcloud_token
-        }))),
+        format("printf '%%s' '%s' | base64 -d | as_root", base64encode(local.nat_router_reconcile_scripts[count.index])),
       ])
     ]
   }
