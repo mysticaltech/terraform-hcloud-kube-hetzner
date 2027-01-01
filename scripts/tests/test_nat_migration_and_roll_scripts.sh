@@ -44,6 +44,7 @@ SHOW
           *0-0-cp*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "1001"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-cp-aaa"
     network {
@@ -55,6 +56,7 @@ SHOW
           *0-1-cp*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "1002"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-cp-ddd"
     network {
@@ -66,6 +68,7 @@ SHOW
           *0-2-cp*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "1003"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-cp-eee"
     network {
@@ -77,6 +80,7 @@ SHOW
           *0-0-agent*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "2001"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-agent-bbb"
     network {
@@ -88,6 +92,7 @@ SHOW
           *0-1-agent*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "2002"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-agent-ccc"
     network {
@@ -99,6 +104,7 @@ SHOW
           *1-0-gpu-agent*)
             cat <<SHOW
 resource "hcloud_server" "server" {
+    id           = "2003"
     ipv4_address = "${post_ipv4}"
     name         = "k3s-gpu-agent-fff"
     network {
@@ -110,6 +116,14 @@ SHOW
         esac
         ;;
     esac
+    ;;
+  plan)
+    if [ -f "$KH_TEST_KEEP_IPV4_FILE" ]; then
+      echo "No changes. Your infrastructure matches the configuration."
+    else
+      echo "      + ipv4_enabled = false"
+    fi
+    exit 0
     ;;
   apply)
     if [ ! -f "$KH_TEST_KEEP_IPV4_FILE" ]; then
@@ -167,7 +181,7 @@ case "${args[0]:-}" in
       exit 0
     fi
     ;;
-  cordon|drain|uncordon|delete)
+  cordon|drain|uncordon|delete|label)
     exit 0
     ;;
 esac
@@ -325,4 +339,116 @@ for bad in "0" "abc" "1+1"; do
   fi
 done
 
-echo "PASS: migrate-to-nat-router.sh and roll-node.sh unit tests succeeded (including macOS /bin/bash 3.2)."
+echo "=== Test 8: migrate-to-nat-router.sh HCloud LB detachment, pre-flight guard, and rollback ==="
+cat > "$KH_TEST_STATE_FILE" <<'STATE'
+module.kube-hetzner.hcloud_load_balancer.cluster[0]
+module.kube-hetzner.hcloud_server.nat_router[0]
+module.kube-hetzner.module.agents["0-0-agent"].hcloud_server.server
+STATE
+# Without HCLOUD_TOKEN when LB exists in state, must fail closed
+if (unset HCLOUD_TOKEN TF_VAR_hcloud_token; /bin/bash "$REPO_ROOT/scripts/migrate-to-nat-router.sh" --execute >/dev/null 2>&1); then
+  echo "ERROR: migrate-to-nat-router.sh must require HCLOUD_TOKEN when HCloud LBs are in state!" >&2
+  exit 1
+fi
+# Start local mock HCloud API server to verify LB detach -> shutdown -> unassign -> delete auto_delete -> poweron -> label restore
+MOCK_LOG="$TMP_BASE/logs/hcloud_api.log"
+MOCK_PORT_FILE="$TMP_BASE/logs/hcloud_port"
+python3 - "$MOCK_PORT_FILE" "$MOCK_LOG" <<'PY' &
+import http.server, json, socketserver, sys
+
+port_file, log_file = sys.argv[1], sys.argv[2]
+state = {
+    "role": "agent_node",
+    "status": "running",
+    "v4": 5001,
+    "v6": 5002,
+}
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def _send(self, code, payload=None):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if payload is not None:
+            self.wfile.write(json.dumps(payload).encode())
+    def do_GET(self):
+        with open(log_file, "a") as f:
+            f.write(f"GET {self.path}\n")
+        if self.path == "/servers/2001":
+            pub = {
+                "ipv4": {"id": state["v4"], "ip": "198.51.100.10"} if state["v4"] else None,
+                "ipv6": {"id": state["v6"], "ip": "2001:db8::/64"} if state["v6"] else None,
+                "firewalls": [],
+            }
+            self._send(200, {"server": {"id": 2001, "status": state["status"], "public_net": pub, "labels": {"role": state["role"]}}})
+        elif self.path.startswith("/load_balancers"):
+            targets = []
+            if state["role"] == "agent_node":
+                targets.append({"type": "label_selector", "targets": [{"server": {"id": 2001}}]})
+            self._send(200, {"load_balancers": [{"id": 99, "name": "test-lb", "targets": targets}]})
+        elif self.path == "/primary_ips/5001":
+            self._send(200, {"primary_ip": {"id": 5001, "ip": "198.51.100.10", "auto_delete": True}})
+        elif self.path == "/primary_ips/5002":
+            self._send(200, {"primary_ip": {"id": 5002, "ip": "2001:db8::/64", "auto_delete": False}})
+        elif self.path.startswith("/actions/"):
+            self._send(200, {"action": {"id": 1, "status": "success"}})
+        else:
+            self._send(404, {"error": {"message": self.path}})
+    def do_PUT(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode()) if length else {}
+        with open(log_file, "a") as f:
+            f.write(f"PUT {self.path} {json.dumps(body)}\n")
+        if self.path == "/servers/2001":
+            state["role"] = body.get("labels", {}).get("role", state["role"])
+            self._send(200, {"server": {"id": 2001, "labels": {"role": state["role"]}}})
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length) if length else b""
+        with open(log_file, "a") as f:
+            f.write(f"POST {self.path}\n")
+        if self.path == "/servers/2001/actions/shutdown":
+            state["status"] = "off"
+        elif self.path == "/servers/2001/actions/poweron":
+            state["status"] = "running"
+        elif self.path == "/primary_ips/5001/actions/unassign":
+            state["v4"] = None
+        elif self.path == "/primary_ips/5002/actions/unassign":
+            state["v6"] = None
+        self._send(201, {"action": {"id": 1, "status": "success"}})
+    def do_DELETE(self):
+        with open(log_file, "a") as f:
+            f.write(f"DELETE {self.path}\n")
+        self._send(204)
+
+with socketserver.TCPServer(("127.0.0.1", 0), Handler) as srv:
+    with open(port_file, "w") as f:
+        f.write(str(srv.server_address[1]))
+    srv.serve_forever()
+PY
+MOCK_PID=$!
+trap 'kill "$MOCK_PID" 2>/dev/null || true; rm -rf "$TMP_BASE"' EXIT
+for _ in $(seq 1 50); do
+  [ -s "$MOCK_PORT_FILE" ] && break
+  /bin/sleep 0.1
+done
+MOCK_PORT="$(cat "$MOCK_PORT_FILE")"
+: > "$LOG_FILE"
+printf '198.51.100.10' > "$KH_TEST_POST_IPV4_FILE"
+HCLOUD_TOKEN="dummy-token" KH_HCLOUD_API_URL="http://127.0.0.1:${MOCK_PORT}" \
+  /bin/bash "$REPO_ROOT/scripts/migrate-to-nat-router.sh" --execute >/dev/null
+kill "$MOCK_PID" 2>/dev/null || true
+grep -Fq 'kubectl label node k3s-agent-bbb node.kubernetes.io/exclude-from-external-load-balancers=true --overwrite' "$LOG_FILE"
+grep -Fq 'kubectl label node k3s-agent-bbb node.kubernetes.io/exclude-from-external-load-balancers-' "$LOG_FILE"
+grep -Fq 'PUT /servers/2001 {"labels": {"role": "nat_migrating"}}' "$MOCK_LOG"
+grep -Fq 'POST /servers/2001/actions/shutdown' "$MOCK_LOG"
+grep -Fq 'POST /primary_ips/5001/actions/unassign' "$MOCK_LOG"
+grep -Fq 'DELETE /primary_ips/5001' "$MOCK_LOG"
+grep -Fq 'POST /primary_ips/5002/actions/unassign' "$MOCK_LOG"
+! grep -Fq 'DELETE /primary_ips/5002' "$MOCK_LOG"
+grep -Fq 'POST /servers/2001/actions/poweron' "$MOCK_LOG"
+grep -Fq 'PUT /servers/2001 {"labels": {"role": "agent_node"}}' "$MOCK_LOG"
+
+echo "PASS: migrate-to-nat-router.sh and roll-node.sh unit tests succeeded (including macOS /bin/bash 3.2 and HCloud LB-safe detach)."
