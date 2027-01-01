@@ -254,9 +254,9 @@ packer_directory="${folder_path}/packer"
 if [ -z "${create_snapshots}" ] ; then
     echo " "
     echo "The snapshots are required and deployed using packer."
-    echo "Leap Micro is the recommended default OS for new clusters. MicroOS is kept for legacy/upgrade scenarios."
+    echo "Leap Micro is the recommended default OS for new clusters. Leap Immutable (Leap 16.1+) is the opt-in successor to Leap Micro, and MicroOS is kept for legacy/upgrade scenarios."
     echo " "
-    read -r -p "Which snapshots do you want to create now? (leapmicro/microos/both/none) [leapmicro]: " create_snapshots
+    read -r -p "Which snapshots do you want to create now? (leapmicro/leap-immutable/microos/both/none) [leapmicro]: " create_snapshots
 fi
 
 if [[ -z "$create_snapshots" ]]; then
@@ -289,6 +289,14 @@ case "$create_snapshots" in
           packer build -var "selinux_package_to_install=${distro}" hcloud-leapmicro-snapshots.pkr.hcl
         done
         ;;
+    leap-immutable)
+        echo "Running packer build matrix for hcloud-leap-immutable-snapshots.pkr.hcl (k3s + rke2, x86 + ARM)"
+        cd "$packer_directory" && packer init hcloud-leap-immutable-snapshots.pkr.hcl
+        for distro in k3s rke2; do
+          echo "Building Leap Immutable snapshots for distro: ${distro}"
+          packer build -var "selinux_package_to_install=${distro}" hcloud-leap-immutable-snapshots.pkr.hcl
+        done
+        ;;
     microos)
         echo "Running packer build matrix for hcloud-microos-snapshots.pkr.hcl (k3s + rke2, x86 + ARM)"
         cd "$packer_directory" && packer init hcloud-microos-snapshots.pkr.hcl
@@ -316,10 +324,11 @@ case "$create_snapshots" in
         echo "  cd packer"
         echo "  ./scripts/install-verified-packer-plugin-hcloud.sh"
         echo "  for distro in k3s rke2; do packer build -var \"selinux_package_to_install=\${distro}\" hcloud-leapmicro-snapshots.pkr.hcl; done"
+        echo "  for distro in k3s rke2; do packer build -var \"selinux_package_to_install=\${distro}\" hcloud-leap-immutable-snapshots.pkr.hcl; done"
         echo "  for distro in k3s rke2; do packer build -var \"selinux_package_to_install=\${distro}\" hcloud-microos-snapshots.pkr.hcl; done"
         ;;
     *)
-        echo "Invalid choice for create_snapshots: '$create_snapshots' (expected leapmicro/microos/both/none)"
+        echo "Invalid choice for create_snapshots: '$create_snapshots' (expected leapmicro/leap-immutable/microos/both/none)"
         exit 1
         ;;
 esac

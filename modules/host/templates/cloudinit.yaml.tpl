@@ -15,7 +15,7 @@ ${cloudinit_write_files_common}
 ${yamlencode(cloudinit_write_files_extra)}
 %{~ endif ~}
 
-%{ if os == "leapmicro" ~}
+%{ if os == "leapmicro" || os == "leap-immutable" ~}
 - path: /usr/local/bin/apply-k8s-selinux-policy.sh
   permissions: '0755'
   content: |
@@ -135,7 +135,7 @@ runcmd:
 
 ${cloudinit_runcmd_common}
 
-%{ if os == "leapmicro" ~}
+%{ if os == "leapmicro" || os == "leap-immutable" ~}
 # Enable and run SELinux policy service
 - systemctl daemon-reload
 - systemctl enable k8s-selinux-policy.service

@@ -5,6 +5,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 template="$repo_root/packer-template/hcloud-leapmicro-snapshots.pkr.hcl"
+leap_immutable_template="$repo_root/packer-template/hcloud-leap-immutable-snapshots.pkr.hcl"
 workflow_dir="$repo_root/.github/workflows"
 plugin_installer="$repo_root/packer-template/scripts/install-verified-packer-plugin-hcloud.sh"
 packer_bin="${PACKER_BIN:-packer}"
@@ -24,6 +25,10 @@ grep -Fq 'required_version = ">= 1.16.0, < 2.0.0"' "$template" \
   || fail "Packer >= 1.16.0, < 2.0.0 constraint is missing"
 grep -Fq 'version = "= 1.7.2"' "$template" \
   || fail "hcloud plugin 1.7.2 is not required exactly"
+grep -Fq 'required_version = ">= 1.16.0, < 2.0.0"' "$leap_immutable_template" \
+  || fail "Leap Immutable Packer >= 1.16.0, < 2.0.0 constraint is missing"
+grep -Fq 'version = "= 1.7.2"' "$leap_immutable_template" \
+  || fail "Leap Immutable hcloud plugin 1.7.2 is not required exactly"
 
 for variable in \
   opensuse_leapmicro_x86_mirror_authorization_header \
@@ -36,8 +41,22 @@ for variable in \
   grep -Fq 'sensitive   = true' <<< "$block" || fail "$variable must be marked sensitive"
 done
 
+for variable in \
+  opensuse_leap_immutable_x86_mirror_authorization_header \
+  opensuse_leap_immutable_arm_mirror_authorization_header; do
+  block="$(awk -v name="$variable" '
+    $0 == "variable \"" name "\" {" { capture = 1 }
+    capture { print }
+    capture && /^}/ { exit }
+  ' "$leap_immutable_template")"
+  grep -Fq 'sensitive   = true' <<< "$block" || fail "$variable must be marked sensitive"
+done
+
 if grep -Fq 'opensuse_leapmicro_mirror_authorization_header' "$template"; then
   fail "a shared x86/ARM mirror credential can cross architecture or origin boundaries"
+fi
+if grep -Fq 'opensuse_leap_immutable_mirror_authorization_header' "$leap_immutable_template"; then
+  fail "a shared Leap Immutable x86/ARM mirror credential can cross architecture or origin boundaries"
 fi
 grep -Fq 'MIRROR_AUTHORIZATION_HEADER=${var.opensuse_leapmicro_x86_mirror_authorization_header}' "$template" \
   || fail "x86 build does not use its dedicated mirror credential"
@@ -45,6 +64,12 @@ grep -Fq 'MIRROR_AUTHORIZATION_HEADER=${var.opensuse_leapmicro_arm_mirror_author
   || fail "ARM build does not use its dedicated mirror credential"
 [[ "$(grep -Fc 'use_env_var_file = true' "$template")" == 2 ]] \
   || fail "both image verifier provisioners must transport secrets through Packer environment files"
+grep -Fq 'MIRROR_AUTHORIZATION_HEADER=${var.opensuse_leap_immutable_x86_mirror_authorization_header}' "$leap_immutable_template" \
+  || fail "Leap Immutable x86 build does not use its dedicated mirror credential"
+grep -Fq 'MIRROR_AUTHORIZATION_HEADER=${var.opensuse_leap_immutable_arm_mirror_authorization_header}' "$leap_immutable_template" \
+  || fail "Leap Immutable ARM build does not use its dedicated mirror credential"
+[[ "$(grep -Fc 'use_env_var_file = true' "$leap_immutable_template")" == 2 ]] \
+  || fail "both Leap Immutable image verifier provisioners must transport secrets through Packer environment files"
 
 unpinned_actions="$(awk '
   /uses:[[:space:]]+/ {
@@ -66,13 +91,22 @@ unpinned_actions="$(awk '
 if grep 'qemu-img' "$template" | grep -Eq '(ls|grep|find|\$\(|`|\*|\?|\[)'; then
   fail "qemu-img input must not be rediscovered with a command substitution or pattern"
 fi
+if grep 'qemu-img' "$leap_immutable_template" | grep -Eq '(ls|grep|find|\$\(|`|\*|\?|\[)'; then
+  fail "Leap Immutable qemu-img input must not be rediscovered with a command substitution or pattern"
+fi
 
 x86_path=/root/openSUSE-Leap-Micro.x86_64-Default-qcow.qcow2
 arm_path=/root/openSUSE-Leap-Micro.aarch64-Default-qcow.qcow2
+leap_immutable_x86_path=/root/Leap-16.1-Immutable.x86_64-Base-qcow.qcow2
+leap_immutable_arm_path=/root/Leap-16.1-Immutable.aarch64-Base-qcow.qcow2
 grep -Fq "qemu-img convert -p -f qcow2 -O host_device '\${local.opensuse_leapmicro_x86_image_path}' /dev/sda" "$template" \
   || fail "x86 conversion does not use its fixed quoted appliance path"
 grep -Fq "qemu-img convert -p -f qcow2 -O host_device '\${local.opensuse_leapmicro_arm_image_path}' /dev/sda" "$template" \
   || fail "ARM conversion does not use its fixed quoted appliance path"
+grep -Fq "qemu-img convert -p -f qcow2 -O host_device '\${local.opensuse_leap_immutable_x86_image_path}' /dev/sda" "$leap_immutable_template" \
+  || fail "Leap Immutable x86 conversion does not use its fixed quoted appliance path"
+grep -Fq "qemu-img convert -p -f qcow2 -O host_device '\${local.opensuse_leap_immutable_arm_image_path}' /dev/sda" "$leap_immutable_template" \
+  || fail "Leap Immutable ARM conversion does not use its fixed quoted appliance path"
 
 # A second matching filename must not alter the explicitly selected conversion input.
 fixture_dir="$temp_dir/qcow2-fixture"
@@ -103,11 +137,21 @@ grep -Fq "qemu-img convert -p -f qcow2 -O host_device '$x86_path' /dev/sda" <<< 
 grep -Fq "qemu-img convert -p -f qcow2 -O host_device '$arm_path' /dev/sda" <<< "$arm_write_script" \
   || fail "rendered ARM conversion does not use its fixed quoted appliance path"
 
+leap_immutable_x86_write_script="$(printf 'local.write_x86_image\n' | "$packer_bin" console "$leap_immutable_template")"
+leap_immutable_arm_write_script="$(printf 'local.write_arm_image\n' | "$packer_bin" console "$leap_immutable_template")"
+grep -Fq "qemu-img convert -p -f qcow2 -O host_device '$leap_immutable_x86_path' /dev/sda" <<< "$leap_immutable_x86_write_script" \
+  || fail "rendered Leap Immutable x86 conversion does not use its fixed quoted appliance path"
+grep -Fq "qemu-img convert -p -f qcow2 -O host_device '$leap_immutable_arm_path' /dev/sda" <<< "$leap_immutable_arm_write_script" \
+  || fail "rendered Leap Immutable ARM conversion does not use its fixed quoted appliance path"
+
 plugin_root="${PACKER_PLUGIN_PATH:-$temp_dir/packer-plugins}"
 PACKER_PLUGIN_PATH="$plugin_root" PACKER_BIN="$packer_bin" "$plugin_installer"
 required_plugins="$(PACKER_PLUGIN_PATH="$plugin_root" "$packer_bin" plugins required "$template")"
 grep -Fq 'packer-plugin-hcloud_v1.7.2_x5.0_' <<< "$required_plugins" \
   || fail "Packer did not resolve the verified hcloud plugin"
+leap_immutable_required_plugins="$(PACKER_PLUGIN_PATH="$plugin_root" "$packer_bin" plugins required "$leap_immutable_template")"
+grep -Fq 'packer-plugin-hcloud_v1.7.2_x5.0_' <<< "$leap_immutable_required_plugins" \
+  || fail "Packer did not resolve the verified hcloud plugin for Leap Immutable"
 
 printf 'PASS: canonical appliance paths ignore extra matching qcow2 files\n'
 printf 'PASS: production helper installed the verified hcloud plugin archive\n'

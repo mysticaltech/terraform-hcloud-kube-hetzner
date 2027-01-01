@@ -75,6 +75,28 @@ variable "leapmicro_arm_snapshot_id" {
   }
 }
 
+variable "leap_immutable_x86_snapshot_id" {
+  description = "openSUSE Leap Immutable (Leap 16.1+) x86 snapshot ID to be used. If empty, the most recent leap-immutable snapshot matching the selected kubernetes_distribution will be used."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.leap_immutable_x86_snapshot_id) == "" || can(regex("^[0-9]+$", trimspace(var.leap_immutable_x86_snapshot_id)))
+    error_message = "leap_immutable_x86_snapshot_id must be empty or a numeric Hetzner image/snapshot ID."
+  }
+}
+
+variable "leap_immutable_arm_snapshot_id" {
+  description = "openSUSE Leap Immutable (Leap 16.1+) ARM snapshot ID to be used. If empty, the most recent leap-immutable snapshot matching the selected kubernetes_distribution will be used."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.leap_immutable_arm_snapshot_id) == "" || can(regex("^[0-9]+$", trimspace(var.leap_immutable_arm_snapshot_id)))
+    error_message = "leap_immutable_arm_snapshot_id must be empty or a numeric Hetzner image/snapshot ID."
+  }
+}
+
 variable "enabled_architectures" {
   description = "CPU architectures allowed for nodepools and snapshot lookups. Use [\"x86\"], [\"arm\"], or [\"x86\", \"arm\"]. Hetzner CAX server types are ARM; other Cloud server families are treated as x86."
   type        = list(string)
@@ -1061,9 +1083,9 @@ variable "control_plane_nodepools" {
   validation {
     condition = alltrue([
       for control_plane_nodepool in var.control_plane_nodepools :
-      control_plane_nodepool.os == null || control_plane_nodepool.os == "microos" || control_plane_nodepool.os == "leapmicro"
+      control_plane_nodepool.os == null || control_plane_nodepool.os == "microos" || control_plane_nodepool.os == "leapmicro" || control_plane_nodepool.os == "leap-immutable"
     ])
-    error_message = "The os must be either 'microos' or 'leapmicro'."
+    error_message = "The os must be one of 'microos', 'leapmicro', or 'leap-immutable'."
   }
 
   validation {
@@ -1071,10 +1093,10 @@ variable "control_plane_nodepools" {
       for control_plane_nodepool in var.control_plane_nodepools :
       alltrue([
         for _, control_plane_node in coalesce(control_plane_nodepool.nodes, {}) :
-        control_plane_node.os == null || control_plane_node.os == "microos" || control_plane_node.os == "leapmicro"
+        control_plane_node.os == null || control_plane_node.os == "microos" || control_plane_node.os == "leapmicro" || control_plane_node.os == "leap-immutable"
       ])
     ])
-    error_message = "The node os must be either 'microos' or 'leapmicro'."
+    error_message = "The node os must be one of 'microos', 'leapmicro', or 'leap-immutable'."
   }
 
   validation {
@@ -1410,10 +1432,10 @@ variable "agent_nodepools" {
   validation {
     condition = alltrue([
       for agent_nodepool in var.agent_nodepools :
-      agent_nodepool.os == null || agent_nodepool.os == "microos" || agent_nodepool.os == "leapmicro"
+      agent_nodepool.os == null || agent_nodepool.os == "microos" || agent_nodepool.os == "leapmicro" || agent_nodepool.os == "leap-immutable"
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the nodepool level. The 'os' for each 'agent_nodepool' must be either 'microos' or 'leapmicro'.
+    Invalid 'os' value at the nodepool level. The 'os' for each 'agent_nodepool' must be one of 'microos', 'leapmicro', or 'leap-immutable'.
     Please correct the nodepool 'os' value.
     EOF
   }
@@ -1423,11 +1445,11 @@ variable "agent_nodepools" {
       for agent_nodepool in var.agent_nodepools :
       alltrue([
         for _, agent_node in coalesce(agent_nodepool.nodes, {}) :
-        agent_node.os == null || agent_node.os == "microos" || agent_node.os == "leapmicro"
+        agent_node.os == null || agent_node.os == "microos" || agent_node.os == "leapmicro" || agent_node.os == "leap-immutable"
       ])
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the node level. Each node's 'os' within a nodepool must be either 'microos', 'leapmicro', or unset.
+    Invalid 'os' value at the node level. Each node's 'os' within a nodepool must be one of 'microos', 'leapmicro', 'leap-immutable', or unset.
     Please correct any invalid node 'os' values.
     EOF
   }
@@ -1926,10 +1948,10 @@ variable "autoscaler_nodepools" {
   validation {
     condition = alltrue([
       for autoscaler_nodepool in var.autoscaler_nodepools :
-      autoscaler_nodepool.os == null || autoscaler_nodepool.os == "microos" || autoscaler_nodepool.os == "leapmicro"
+      autoscaler_nodepool.os == null || autoscaler_nodepool.os == "microos" || autoscaler_nodepool.os == "leapmicro" || autoscaler_nodepool.os == "leap-immutable"
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the autoscaler nodepool level. The 'os' for each 'autoscaler_nodepool' must be either 'microos' or 'leapmicro'.
+    Invalid 'os' value at the autoscaler nodepool level. The 'os' for each 'autoscaler_nodepool' must be one of 'microos', 'leapmicro', or 'leap-immutable'.
     Please correct the autoscaler nodepool 'os' value.
     EOF
   }

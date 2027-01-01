@@ -4,7 +4,7 @@ locals {
   # With "latest", the autoscaler resolves this selector itself on every server create
   # (newest available snapshot of the node's architecture), so snapshot rebuilds need no re-apply.
   autoscaler_snapshot_selector = {
-    for os in ["microos", "leapmicro"] :
+    for os in ["microos", "leapmicro", "leap-immutable"] :
     os => "${os}-snapshot=yes,kube-hetzner/os=${os},kube-hetzner/k8s-distro=${local.kubernetes_distribution}"
   }
   autoscaler_snapshot_architectures = distinct([

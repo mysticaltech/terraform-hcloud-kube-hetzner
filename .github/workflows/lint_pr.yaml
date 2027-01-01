@@ -160,13 +160,16 @@ jobs:
           KH_REQUIRE_OPTIONAL_SHELLS: "1"
           PACKER_PLUGIN_PATH: ${{ runner.temp }}/packer-plugins
         run: |
-          packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
+          packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-leap-immutable-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
           packer validate -syntax-only packer-template/hcloud-leapmicro-snapshots.pkr.hcl
+          packer validate -syntax-only packer-template/hcloud-leap-immutable-snapshots.pkr.hcl
           packer validate -syntax-only packer-template/hcloud-microos-snapshots.pkr.hcl
           scripts/tests/test_verified_packer_plugin_hcloud_installer.sh
           scripts/tests/test_packer_template_integrity.sh
           packer init packer-template/hcloud-leapmicro-snapshots.pkr.hcl
           packer validate -var hcloud_token=ci-validation-placeholder packer-template/hcloud-leapmicro-snapshots.pkr.hcl
+          packer init packer-template/hcloud-leap-immutable-snapshots.pkr.hcl
+          packer validate -var hcloud_token=ci-validation-placeholder packer-template/hcloud-leap-immutable-snapshots.pkr.hcl
           packer init packer-template/hcloud-microos-snapshots.pkr.hcl
           packer validate -var hcloud_token=ci-validation-placeholder packer-template/hcloud-microos-snapshots.pkr.hcl
           shellcheck --severity=warning packer-template/scripts/*.sh scripts/*.sh scripts/tests/*.sh
@@ -174,6 +177,8 @@ jobs:
           scripts/tests/test_packer_trust_anchors.sh
           scripts/tests/test_leapmicro_verifier.sh
           scripts/tests/test_leapmicro_transactional_cleanup.sh
+          scripts/tests/test_leap_immutable_verifier.sh
+          scripts/tests/test_leap_immutable_transactional_cleanup.sh
           scripts/tests/test_microos_packer_hardening.sh
           scripts/tests/test_microos_verifier.sh
           python3 scripts/tests/test_image_download.py

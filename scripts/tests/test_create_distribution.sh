@@ -215,11 +215,13 @@ while IFS='|' read -r expected actual; do
 done <<'FILES'
 packer-template/hcloud-microos-snapshots.pkr.hcl|hcloud-microos-snapshots.pkr.hcl
 packer-template/hcloud-leapmicro-snapshots.pkr.hcl|hcloud-leapmicro-snapshots.pkr.hcl
+packer-template/hcloud-leap-immutable-snapshots.pkr.hcl|hcloud-leap-immutable-snapshots.pkr.hcl
 packer-template/keys/opensuse-project-signing-key.asc|keys/opensuse-project-signing-key.asc
 packer-template/keys/rancher-ci-signing-key.asc|keys/rancher-ci-signing-key.asc
 packer-template/scripts/install-packer-security-bundle.sh|scripts/install-packer-security-bundle.sh
 packer-template/scripts/install-verified-packer-plugin-hcloud.sh|scripts/install-verified-packer-plugin-hcloud.sh
 packer-template/scripts/verify-leapmicro-image.sh|scripts/verify-leapmicro-image.sh
+packer-template/scripts/verify-leap-immutable-image.sh|scripts/verify-leap-immutable-image.sh
 packer-template/scripts/verify-microos-image.sh|scripts/verify-microos-image.sh
 packer-template/scripts/verify-rancher-rpm.sh|scripts/verify-rancher-rpm.sh
 packer-template/scripts/install-verified-rancher-rpm.sh|scripts/install-verified-rancher-rpm.sh
@@ -228,6 +230,8 @@ cmp "$repo_root/kube.tf.example" "$target/kube.tf" \
   || { echo 'FAIL: create.sh changed kube.tf during download' >&2; exit 1; }
 [[ -x "$target/packer/scripts/verify-leapmicro-image.sh" ]] \
   || { echo 'FAIL: create.sh did not preserve executable source modes' >&2; exit 1; }
+[[ -x "$target/packer/scripts/verify-leap-immutable-image.sh" ]] \
+  || { echo 'FAIL: create.sh did not preserve the Leap Immutable verifier executable mode' >&2; exit 1; }
 [[ -x "$target/packer/scripts/verify-microos-image.sh" ]] \
   || { echo 'FAIL: create.sh did not preserve the MicroOS verifier executable mode' >&2; exit 1; }
 

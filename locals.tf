@@ -1330,7 +1330,7 @@ EOT
       name_base = trimprefix(s.name, local.cluster_prefix_for_node_names)
 
       # Optional: populated after the first apply on this version. Missing labels => treated as unknown.
-      os_label = contains(["microos", "leapmicro"], try(s.labels["kube-hetzner/os"], "")) ? try(s.labels["kube-hetzner/os"], null) : null
+      os_label = contains(["microos", "leapmicro", "leap-immutable"], try(s.labels["kube-hetzner/os"], "")) ? try(s.labels["kube-hetzner/os"], null) : null
     }
   ]
 
@@ -1339,7 +1339,7 @@ EOT
       name_base = trimprefix(s.name, local.cluster_prefix_for_node_names)
 
       # Optional: populated after the first apply on this version. Missing labels => treated as unknown.
-      os_label = contains(["microos", "leapmicro"], try(s.labels["kube-hetzner/os"], "")) ? try(s.labels["kube-hetzner/os"], null) : null
+      os_label = contains(["microos", "leapmicro", "leap-immutable"], try(s.labels["kube-hetzner/os"], "")) ? try(s.labels["kube-hetzner/os"], null) : null
     }
   ]
 
@@ -1970,6 +1970,10 @@ EOT
       arm = anytrue([for p in local.node_os_arch_pairs : p.needs_lookup && p.os == "leapmicro" && p.arch == "arm"])
       x86 = anytrue([for p in local.node_os_arch_pairs : p.needs_lookup && p.os == "leapmicro" && p.arch == "x86"])
     }
+    leap_immutable = {
+      arm = anytrue([for p in local.node_os_arch_pairs : p.needs_lookup && p.os == "leap-immutable" && p.arch == "arm"])
+      x86 = anytrue([for p in local.node_os_arch_pairs : p.needs_lookup && p.os == "leap-immutable" && p.arch == "x86"])
+    }
   }
 
   # New MicroOS snapshots are distro-specific because they contain exactly one
@@ -1999,6 +2003,10 @@ EOT
     leapmicro = {
       arm = var.leapmicro_arm_snapshot_id != "" ? var.leapmicro_arm_snapshot_id : try(data.hcloud_image.leapmicro_arm_snapshot[0].id, "")
       x86 = var.leapmicro_x86_snapshot_id != "" ? var.leapmicro_x86_snapshot_id : try(data.hcloud_image.leapmicro_x86_snapshot[0].id, "")
+    }
+    leap-immutable = {
+      arm = var.leap_immutable_arm_snapshot_id != "" ? var.leap_immutable_arm_snapshot_id : try(data.hcloud_image.leap_immutable_arm_snapshot[0].id, "")
+      x86 = var.leap_immutable_x86_snapshot_id != "" ? var.leap_immutable_x86_snapshot_id : try(data.hcloud_image.leap_immutable_x86_snapshot[0].id, "")
     }
     microos = {
       arm = var.microos_arm_snapshot_id != "" ? var.microos_arm_snapshot_id : try(concat(local.microos_arm_distro_snapshots, local.microos_arm_legacy_snapshots)[0].id, "")

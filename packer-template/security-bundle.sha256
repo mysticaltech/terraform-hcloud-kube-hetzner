@@ -1,13 +1,15 @@
 # kube-hetzner Packer security bundle, relative to packer-template/.
 # Keep this list exact: scripts/install-packer-security-bundle.sh rejects
 # missing, duplicate, or additional entries.
+937db8c6bd7bd62ea2a14ebc9c9862519592ec98f8ff5c1b42b5013c1d576c6c  hcloud-leap-immutable-snapshots.pkr.hcl
 286ed3ab4c7a17436c21e09aa9e860c9dbf4b5fb49aa0afbcc02a999d38b9614  hcloud-leapmicro-snapshots.pkr.hcl
 ff0816f2ace84ec8f3a5a4e9b04c254e7fd3215b4f3cab0e2c0a7168e178e6b6  hcloud-microos-snapshots.pkr.hcl
 b5745739ebfb95b25b8e810f9bcb847fe750ccda598bd85f02f0e974599a6d7e  keys/opensuse-project-signing-key.asc
 7d2415f7fc532c365c8874bfad966566daaa0d04a9a5ba14d1db6080a9c12629  keys/rancher-ci-signing-key.asc
-254585d32954ef6b2103ec16f0e6e6818b61107ffe024d464a5ae4b6c8eb57b9  scripts/install-packer-security-bundle.sh
+50f0bc19c07aab4817cc19301883079a73382e5ce231835474a87d3ce55c6772  scripts/install-packer-security-bundle.sh
 2a9effaadd17144f9c4966624ebd81dc656857ec02ba0aa561512c08e39b39d8  scripts/install-verified-packer-plugin-hcloud.sh
 95875a5e4cece275553382878859fc6444265ec4a1b465c1237e533d03060bcd  scripts/install-verified-rancher-rpm.sh
+586a53197f4a7711abc10660e5c636bfc9a5e6c887b34b8fae0aec7601286f87  scripts/verify-leap-immutable-image.sh
 c7cb90a0e001e2700d1378107f33a9a8131ed756fc9295968a08a7b99b75dda7  scripts/verify-leapmicro-image.sh
 8475c8ea4d5fba0288c000bd91eb216b59682e409254b78599e391901b5e1bb1  scripts/verify-microos-image.sh
 122efe34e44a716c8879d048311b2a777e5d3ae519f5ae5ca08080613e82188e  scripts/verify-rancher-rpm.sh
