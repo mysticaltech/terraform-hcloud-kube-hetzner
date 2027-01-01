@@ -75,6 +75,28 @@ variable "leapmicro_arm_snapshot_id" {
   }
 }
 
+variable "leap_immutable_x86_snapshot_id" {
+  description = "openSUSE Leap Immutable (Leap 16.1+) x86 snapshot ID to be used. If empty, the most recent leap-immutable snapshot matching the selected kubernetes_distribution will be used."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.leap_immutable_x86_snapshot_id) == "" || can(regex("^[0-9]+$", trimspace(var.leap_immutable_x86_snapshot_id)))
+    error_message = "leap_immutable_x86_snapshot_id must be empty or a numeric Hetzner image/snapshot ID."
+  }
+}
+
+variable "leap_immutable_arm_snapshot_id" {
+  description = "openSUSE Leap Immutable (Leap 16.1+) ARM snapshot ID to be used. If empty, the most recent leap-immutable snapshot matching the selected kubernetes_distribution will be used."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.leap_immutable_arm_snapshot_id) == "" || can(regex("^[0-9]+$", trimspace(var.leap_immutable_arm_snapshot_id)))
+    error_message = "leap_immutable_arm_snapshot_id must be empty or a numeric Hetzner image/snapshot ID."
+  }
+}
+
 variable "enabled_architectures" {
   description = "CPU architectures allowed for nodepools and snapshot lookups. Use [\"x86\"], [\"arm\"], or [\"x86\", \"arm\"]. Hetzner CAX server types are ARM; other Cloud server families are treated as x86."
   type        = list(string)
@@ -978,6 +1000,7 @@ variable "control_plane_nodepools" {
     hcloud_labels         = optional(map(string), {})
     taints                = list(string)
     delete_protection     = optional(bool, false)
+    disable_longhorn_v2   = optional(bool, null)
     count                 = optional(number, null)
     append_random_suffix  = optional(bool, true)
     swap_size             = optional(string, "")
@@ -1017,6 +1040,7 @@ variable "control_plane_nodepools" {
       hcloud_labels         = optional(map(string), {})
       taints                = optional(list(string))
       delete_protection     = optional(bool, null)
+      disable_longhorn_v2   = optional(bool, null)
       append_random_suffix  = optional(bool)
       swap_size             = optional(string, "")
       zram_size             = optional(string, "")
@@ -1061,9 +1085,9 @@ variable "control_plane_nodepools" {
   validation {
     condition = alltrue([
       for control_plane_nodepool in var.control_plane_nodepools :
-      control_plane_nodepool.os == null || control_plane_nodepool.os == "microos" || control_plane_nodepool.os == "leapmicro"
+      control_plane_nodepool.os == null || control_plane_nodepool.os == "microos" || control_plane_nodepool.os == "leapmicro" || control_plane_nodepool.os == "leap-immutable"
     ])
-    error_message = "The os must be either 'microos' or 'leapmicro'."
+    error_message = "The os must be one of 'microos', 'leapmicro', or 'leap-immutable'."
   }
 
   validation {
@@ -1071,10 +1095,10 @@ variable "control_plane_nodepools" {
       for control_plane_nodepool in var.control_plane_nodepools :
       alltrue([
         for _, control_plane_node in coalesce(control_plane_nodepool.nodes, {}) :
-        control_plane_node.os == null || control_plane_node.os == "microos" || control_plane_node.os == "leapmicro"
+        control_plane_node.os == null || control_plane_node.os == "microos" || control_plane_node.os == "leapmicro" || control_plane_node.os == "leap-immutable"
       ])
     ])
-    error_message = "The node os must be either 'microos' or 'leapmicro'."
+    error_message = "The node os must be one of 'microos', 'leapmicro', or 'leap-immutable'."
   }
 
   validation {
@@ -1300,6 +1324,7 @@ variable "agent_nodepools" {
     taints                = list(string)
     longhorn_volume_size  = optional(number)
     longhorn_mount_path   = optional(string, "/var/longhorn")
+    disable_longhorn_v2   = optional(bool, false)
     delete_protection     = optional(bool, false)
     append_random_suffix  = optional(bool, true)
     swap_size             = optional(string, "")
@@ -1347,6 +1372,7 @@ variable "agent_nodepools" {
       taints                    = optional(list(string))
       longhorn_volume_size      = optional(number)
       longhorn_mount_path       = optional(string, null)
+      disable_longhorn_v2       = optional(bool, null)
       delete_protection         = optional(bool, null)
       append_random_suffix      = optional(bool)
       swap_size                 = optional(string, "")
@@ -1410,10 +1436,10 @@ variable "agent_nodepools" {
   validation {
     condition = alltrue([
       for agent_nodepool in var.agent_nodepools :
-      agent_nodepool.os == null || agent_nodepool.os == "microos" || agent_nodepool.os == "leapmicro"
+      agent_nodepool.os == null || agent_nodepool.os == "microos" || agent_nodepool.os == "leapmicro" || agent_nodepool.os == "leap-immutable"
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the nodepool level. The 'os' for each 'agent_nodepool' must be either 'microos' or 'leapmicro'.
+    Invalid 'os' value at the nodepool level. The 'os' for each 'agent_nodepool' must be one of 'microos', 'leapmicro', or 'leap-immutable'.
     Please correct the nodepool 'os' value.
     EOF
   }
@@ -1423,11 +1449,11 @@ variable "agent_nodepools" {
       for agent_nodepool in var.agent_nodepools :
       alltrue([
         for _, agent_node in coalesce(agent_nodepool.nodes, {}) :
-        agent_node.os == null || agent_node.os == "microos" || agent_node.os == "leapmicro"
+        agent_node.os == null || agent_node.os == "microos" || agent_node.os == "leapmicro" || agent_node.os == "leap-immutable"
       ])
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the node level. Each node's 'os' within a nodepool must be either 'microos', 'leapmicro', or unset.
+    Invalid 'os' value at the node level. Each node's 'os' within a nodepool must be one of 'microos', 'leapmicro', 'leap-immutable', or unset.
     Please correct any invalid node 'os' values.
     EOF
   }
@@ -1916,20 +1942,21 @@ variable "autoscaler_nodepools" {
       value  = string
       effect = string
     })), [])
-    swap_size         = optional(string, "")
-    zram_size         = optional(string, "")
-    extra_write_files = optional(list(any), [])
-    extra_runcmd      = optional(list(any), [])
+    swap_size           = optional(string, "")
+    zram_size           = optional(string, "")
+    disable_longhorn_v2 = optional(bool, false)
+    extra_write_files   = optional(list(any), [])
+    extra_runcmd        = optional(list(any), [])
   }))
   default = []
 
   validation {
     condition = alltrue([
       for autoscaler_nodepool in var.autoscaler_nodepools :
-      autoscaler_nodepool.os == null || autoscaler_nodepool.os == "microos" || autoscaler_nodepool.os == "leapmicro"
+      autoscaler_nodepool.os == null || autoscaler_nodepool.os == "microos" || autoscaler_nodepool.os == "leapmicro" || autoscaler_nodepool.os == "leap-immutable"
     ])
     error_message = <<-EOF
-    Invalid 'os' value at the autoscaler nodepool level. The 'os' for each 'autoscaler_nodepool' must be either 'microos' or 'leapmicro'.
+    Invalid 'os' value at the autoscaler nodepool level. The 'os' for each 'autoscaler_nodepool' must be one of 'microos', 'leapmicro', or 'leap-immutable'.
     Please correct the autoscaler nodepool 'os' value.
     EOF
   }
@@ -2879,6 +2906,49 @@ variable "longhorn_replica_count" {
     condition     = var.longhorn_replica_count > 0
     error_message = "Number of longhorn replicas can't be below 1."
   }
+}
+
+variable "longhorn_data_engine" {
+  type        = string
+  default     = "v1"
+  nullable    = false
+  description = "Longhorn data engine mode: \"v1\" (default classic filesystem engine), \"v2\" (SPDK userspace block data engine), or \"both\" (run V1 and V2 side by side)."
+
+  validation {
+    condition     = contains(["v1", "v2", "both"], var.longhorn_data_engine)
+    error_message = "longhorn_data_engine must be one of \"v1\", \"v2\", or \"both\"."
+  }
+}
+
+variable "longhorn_v2_hugepages_2mi" {
+  type        = number
+  default     = 1024
+  nullable    = false
+  description = "Number of 2MiB hugepages reserved on Longhorn V2-enabled nodes (default 1024 = 2048 MiB, Longhorn's documented SPDK minimum). Applied via cloud-init before kubelet starts and reflected in defaultSettings.dataEngineMemorySize."
+
+  validation {
+    condition     = var.longhorn_v2_hugepages_2mi >= 1024 && var.longhorn_v2_hugepages_2mi <= 65536 && floor(var.longhorn_v2_hugepages_2mi) == var.longhorn_v2_hugepages_2mi
+    error_message = "longhorn_v2_hugepages_2mi must be an integer between 1024 (2 GiB) and 65536 (128 GiB)."
+  }
+}
+
+variable "longhorn_v2_cpu_mask" {
+  type        = string
+  default     = "0x3"
+  nullable    = false
+  description = "Hexadecimal CPU bitmask for Longhorn V2 SPDK reactor threads (defaultSettings.dataEngineCPUMask). Defaults to \"0x3\" (2 CPU cores)."
+
+  validation {
+    condition     = can(regex("^0x[0-9a-fA-F]+$", var.longhorn_v2_cpu_mask)) && !can(regex("^0x0+$", var.longhorn_v2_cpu_mask))
+    error_message = "longhorn_v2_cpu_mask must be a non-zero hexadecimal CPU bitmask such as \"0x3\" or \"0xf\"."
+  }
+}
+
+variable "longhorn_v2_interrupt_mode" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Enable Longhorn V2 SPDK interrupt mode (defaultSettings.dataEngineInterruptModeEnabled) so SPDK avoids 100% idle CPU busy-polling on shared/virtualized vCPUs."
 }
 
 variable "longhorn_values" {

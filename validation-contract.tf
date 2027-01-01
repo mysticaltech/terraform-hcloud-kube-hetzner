@@ -29,12 +29,12 @@ resource "terraform_data" "validation_contract" {
       condition = var.cluster_autoscaler_snapshot_selection != "latest" || length(var.autoscaler_nodepools) == 0 || alltrue([
         for arch in local.autoscaler_snapshot_architectures :
         local.snapshot_id_by_os[local.first_nodepool_os][arch] != "" && (
-          local.first_nodepool_os == "leapmicro"
-          ? (arch == "arm" ? var.leapmicro_arm_snapshot_id : var.leapmicro_x86_snapshot_id) == "" && try((arch == "arm" ? data.hcloud_image.leapmicro_arm_snapshot[0] : data.hcloud_image.leapmicro_x86_snapshot[0]).type == "snapshot", false)
-          : (arch == "arm" ? var.microos_arm_snapshot_id : var.microos_x86_snapshot_id) == "" && length([
-            for image in(arch == "arm" ? local.microos_arm_distro_snapshots : local.microos_x86_distro_snapshots) : image
-            if try(image.labels["kube-hetzner/os"], "") == "microos" && image.type == "snapshot"
-          ]) > 0
+          local.first_nodepool_os == "leapmicro" ? (arch == "arm" ? var.leapmicro_arm_snapshot_id : var.leapmicro_x86_snapshot_id) == "" && try((arch == "arm" ? data.hcloud_image.leapmicro_arm_snapshot[0] : data.hcloud_image.leapmicro_x86_snapshot[0]).type == "snapshot", false) : (
+            local.first_nodepool_os == "leap-immutable" ? (arch == "arm" ? var.leap_immutable_arm_snapshot_id : var.leap_immutable_x86_snapshot_id) == "" && try((arch == "arm" ? data.hcloud_image.leap_immutable_arm_snapshot[0] : data.hcloud_image.leap_immutable_x86_snapshot[0]).type == "snapshot", false) : (arch == "arm" ? var.microos_arm_snapshot_id : var.microos_x86_snapshot_id) == "" && length([
+              for image in(arch == "arm" ? local.microos_arm_distro_snapshots : local.microos_x86_distro_snapshots) : image
+              if try(image.labels["kube-hetzner/os"], "") == "microos" && image.type == "snapshot"
+            ]) > 0
+          )
         )
       ])
       error_message = "cluster_autoscaler_snapshot_selection=\"latest\" requires available, label-based snapshots (not backups) for every configured autoscaler architecture, not pinned via *_snapshot_id. MicroOS snapshots must carry kube-hetzner/os=microos and the matching kube-hetzner/k8s-distro label (built with the v3.1+ packer template)."
@@ -1261,6 +1261,69 @@ resource "terraform_data" "validation_contract" {
     precondition {
       condition     = !contains(var.ssh_additional_ports, var.ssh_port)
       error_message = "ssh_additional_ports must not include ssh_port (it is already allowed as the primary SSH port)."
+    }
+
+    precondition {
+      condition     = var.longhorn_data_engine == "v1" || var.enable_longhorn
+      error_message = "longhorn_data_engine = \"v2\" or \"both\" requires enable_longhorn = true."
+    }
+
+    precondition {
+      condition = (
+        !local.longhorn_v2_enabled ||
+        local.longhorn_version == "*" ||
+        try(provider::semvers::compare(trimprefix(local.longhorn_version, "v"), "1.12.2"), -1) >= 0
+      )
+      error_message = "Longhorn V2 data engine requires longhorn_version >= v1.12.2 (or \"latest\" / \"*\") for SPDK stability and dataEngine* Helm settings."
+    }
+
+    precondition {
+      condition = (
+        !var.enable_longhorn ||
+        local.longhorn_version == "*" ||
+        try(provider::semvers::compare(trimprefix(local.longhorn_version, "v"), "1.13.0"), -1) < 0 ||
+        try(tonumber(regex("^v?1\\.([0-9]+)\\.", local.kubernetes_distribution == "rke2" ? local.rke2_initial_version : local.k3s_initial_version)[0]) >= 34, true)
+      )
+      error_message = "Longhorn chart >= v1.13.0 requires Kubernetes >= v1.34. Set k3s_channel/k3s_version or rke2_channel/rke2_version to >= v1.34, or use longhorn_version = \"v1.12.2\"."
+    }
+
+    precondition {
+      condition = (
+        !local.longhorn_v2_enabled ||
+        (
+          length([for n in values(local.control_plane_nodes) : n if !n.disable_longhorn_v2]) +
+          length([for n in values(local.agent_nodes) : n if !n.disable_longhorn_v2]) +
+          length([for np in var.autoscaler_nodepools : np if !np.disable_longhorn_v2 && np.max_nodes > 0])
+        ) > 0
+      )
+      error_message = "longhorn_data_engine = \"v2\" or \"both\" requires at least one node or active autoscaler pool without disable_longhorn_v2 = true."
+    }
+
+    precondition {
+      condition = (
+        !local.longhorn_v2_enabled ||
+        alltrue(concat(
+          [
+            for n in values(local.control_plane_nodes) :
+            try(local.hcloud_server_type_memory_mi_by_name[n.server_type] >= (var.longhorn_v2_hugepages_2mi * 2) + 2048, true) &&
+            try(local.hcloud_server_type_cores_by_name[n.server_type] >= 2, true)
+            if !n.disable_longhorn_v2
+          ],
+          [
+            for n in values(local.agent_nodes) :
+            try(local.hcloud_server_type_memory_mi_by_name[n.server_type] >= (var.longhorn_v2_hugepages_2mi * 2) + 2048, true) &&
+            try(local.hcloud_server_type_cores_by_name[n.server_type] >= 2, true)
+            if !n.disable_longhorn_v2
+          ],
+          [
+            for np in var.autoscaler_nodepools :
+            try(local.hcloud_server_type_memory_mi_by_name[np.server_type] >= (var.longhorn_v2_hugepages_2mi * 2) + 2048, true) &&
+            try(local.hcloud_server_type_cores_by_name[np.server_type] >= 2, true)
+            if !np.disable_longhorn_v2 && np.max_nodes > 0
+          ],
+        ))
+      )
+      error_message = "Every Longhorn V2-enabled node requires at least 2 vCPUs and RAM >= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB. Use a larger server_type, lower longhorn_v2_hugepages_2mi, or set disable_longhorn_v2 = true on non-storage nodepools."
     }
   }
 }

@@ -15,7 +15,7 @@ ${cloudinit_write_files_common}
 ${yamlencode(cloudinit_write_files_extra)}
 %{~ endif ~}
 
-%{ if os == "leapmicro" ~}
+%{ if os == "leapmicro" || os == "leap-immutable" ~}
 - path: /usr/local/bin/apply-k8s-selinux-policy.sh
   permissions: '0755'
   content: |
@@ -135,11 +135,16 @@ runcmd:
 
 ${cloudinit_runcmd_common}
 
-%{ if os == "leapmicro" ~}
+%{ if os == "leapmicro" || os == "leap-immutable" ~}
 # Enable and run SELinux policy service
 - systemctl daemon-reload
 - systemctl enable k8s-selinux-policy.service
 - systemctl start k8s-selinux-policy.service
+%{ endif ~}
+%{ if os == "leap-immutable" ~}
+# Ensure host firewalld stays disabled on Leap 16.1 Immutable (Hetzner Cloud Firewall owns ingress filtering)
+- systemctl disable --now firewalld.service 2>/dev/null || true
+- systemctl mask firewalld.service 2>/dev/null || true
 %{ endif ~}
 
 # Configure default routes based on enabled public address families.

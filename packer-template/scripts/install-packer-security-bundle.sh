@@ -5,6 +5,7 @@ set -euo pipefail
 readonly manifest_name="security-bundle.sha256"
 readonly generation_prefix=".kube-hetzner-packer-security."
 readonly expected_paths="
+hcloud-leap-immutable-snapshots.pkr.hcl
 hcloud-leapmicro-snapshots.pkr.hcl
 hcloud-microos-snapshots.pkr.hcl
 keys/opensuse-project-signing-key.asc
@@ -12,6 +13,7 @@ keys/rancher-ci-signing-key.asc
 scripts/install-packer-security-bundle.sh
 scripts/install-verified-packer-plugin-hcloud.sh
 scripts/install-verified-rancher-rpm.sh
+scripts/verify-leap-immutable-image.sh
 scripts/verify-leapmicro-image.sh
 scripts/verify-microos-image.sh
 scripts/verify-rancher-rpm.sh
@@ -46,6 +48,7 @@ sha256_file() {
 
 is_expected_path() {
   case "$1" in
+    hcloud-leap-immutable-snapshots.pkr.hcl | \
     hcloud-leapmicro-snapshots.pkr.hcl | \
     hcloud-microos-snapshots.pkr.hcl | \
     keys/opensuse-project-signing-key.asc | \
@@ -53,6 +56,7 @@ is_expected_path() {
     scripts/install-packer-security-bundle.sh | \
     scripts/install-verified-packer-plugin-hcloud.sh | \
     scripts/install-verified-rancher-rpm.sh | \
+    scripts/verify-leap-immutable-image.sh | \
     scripts/verify-leapmicro-image.sh | \
     scripts/verify-microos-image.sh | \
     scripts/verify-rancher-rpm.sh)
@@ -170,7 +174,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   entry_count=$((entry_count + 1))
 done < "$manifest"
 
-[[ $entry_count -eq 10 ]] || die "manifest must contain exactly ten bundle files"
+[[ $entry_count -eq 12 ]] || die "manifest must contain exactly twelve bundle files"
 while IFS= read -r relative_path; do
   [[ -z "$relative_path" ]] && continue
   cut -d '|' -f 2 "$records_file" | grep -Fxq "$relative_path" \

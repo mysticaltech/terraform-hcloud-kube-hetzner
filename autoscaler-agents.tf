@@ -4,7 +4,7 @@ locals {
   # With "latest", the autoscaler resolves this selector itself on every server create
   # (newest available snapshot of the node's architecture), so snapshot rebuilds need no re-apply.
   autoscaler_snapshot_selector = {
-    for os in ["microos", "leapmicro"] :
+    for os in ["microos", "leapmicro", "leap-immutable"] :
     os => "${os}-snapshot=yes,kube-hetzner/os=${os},kube-hetzner/k8s-distro=${local.kubernetes_distribution}"
   }
   autoscaler_snapshot_architectures = distinct([
@@ -67,7 +67,7 @@ locals {
         ("${local.nodeConfigName}${nodePool.name}") => merge(
           {
             cloudInit    = data.cloudinit_config.autoscaler_config[index].rendered
-            labels       = nodePool.labels
+            labels       = merge(nodePool.labels, local.autoscaler_longhorn_v2_labels_by_index[index])
             serverLabels = nodePool.server_labels
             taints       = nodePool.taints
           },
@@ -86,7 +86,7 @@ locals {
         ("${local.nodeConfigName}${nodePool.name}") => merge(
           {
             cloudInit    = data.cloudinit_config.autoscaler_config_rke2[index].rendered
-            labels       = nodePool.labels
+            labels       = merge(nodePool.labels, local.autoscaler_longhorn_v2_labels_by_index[index])
             serverLabels = nodePool.server_labels
             taints       = nodePool.taints
           },
@@ -235,7 +235,7 @@ data "cloudinit_config" "autoscaler_config" {
             # Kubelet arg precedence (last wins): local.kubelet_arg < global_kubelet_args < autoscaler_kubelet_args < nodepool.kubelet_args
             kubelet-arg   = local.autoscaler_effective_kubelet_args[count.index]
             flannel-iface = local.flannel_iface
-            node-label    = concat(local.default_agent_labels, [for k, v in var.autoscaler_nodepools[count.index].labels : "${k}=${v}"], var.autoscaler_nodepools[count.index].swap_size != "" || var.autoscaler_nodepools[count.index].zram_size != "" ? local.swap_node_label : [])
+            node-label    = concat(local.default_agent_labels, [for k, v in merge(var.autoscaler_nodepools[count.index].labels, local.autoscaler_longhorn_v2_labels_by_index[count.index]) : "${k}=${v}"], var.autoscaler_nodepools[count.index].swap_size != "" || var.autoscaler_nodepools[count.index].zram_size != "" ? local.swap_node_label : [])
             node-taint    = compact(concat(local.default_agent_taints, [for taint in var.autoscaler_nodepools[count.index].taints : "${taint.key}=${tostring(taint.value)}:${taint.effect}"]))
             selinux       = var.enable_selinux
           },
@@ -250,8 +250,8 @@ data "cloudinit_config" "autoscaler_config" {
           local.install_k8s_agent,
           local.kubernetes_distribution == "rke2" ? ["systemctl start rke2-agent", "systemctl enable rke2-agent"] : ["systemctl start k3s-agent"]
         ))
-        cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index]])
-        cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index]])
+        cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index], local.autoscaler_longhorn_v2_write_files_yaml[count.index]])
+        cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index], local.autoscaler_longhorn_v2_runcmd_yaml[count.index]])
         cloudinit_write_files_extra         = var.autoscaler_nodepools[count.index].extra_write_files
         cloudinit_runcmd_extra              = var.autoscaler_nodepools[count.index].extra_runcmd
         metadata_route_repair_script        = local.metadata_route_repair_script
@@ -298,7 +298,7 @@ data "cloudinit_config" "autoscaler_config_rke2" {
             token  = local.cluster_token
             # Kubelet arg precedence (last wins): local.kubelet_arg < global_kubelet_args < autoscaler_kubelet_args < nodepool.kubelet_args
             kubelet-arg = local.autoscaler_effective_kubelet_args[count.index]
-            node-label  = concat(local.default_agent_labels, [for k, v in var.autoscaler_nodepools[count.index].labels : "${k}=${v}"], var.autoscaler_nodepools[count.index].swap_size != "" || var.autoscaler_nodepools[count.index].zram_size != "" ? local.swap_node_label : [])
+            node-label  = concat(local.default_agent_labels, [for k, v in merge(var.autoscaler_nodepools[count.index].labels, local.autoscaler_longhorn_v2_labels_by_index[count.index]) : "${k}=${v}"], var.autoscaler_nodepools[count.index].swap_size != "" || var.autoscaler_nodepools[count.index].zram_size != "" ? local.swap_node_label : [])
             node-taint  = compact(concat(local.default_agent_taints, [for taint in var.autoscaler_nodepools[count.index].taints : "${taint.key}=${tostring(taint.value)}:${taint.effect}"]))
             selinux     = var.enable_selinux
           },
@@ -310,8 +310,8 @@ data "cloudinit_config" "autoscaler_config_rke2" {
           : {}
         ))
         install_k8s_agent_script            = join("\n", concat(local.install_k8s_agent, ["systemctl start rke2-agent", "systemctl enable rke2-agent"]))
-        cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index]])
-        cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index]])
+        cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index], local.autoscaler_longhorn_v2_write_files_yaml[count.index]])
+        cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index], local.autoscaler_longhorn_v2_runcmd_yaml[count.index]])
         cloudinit_write_files_extra         = var.autoscaler_nodepools[count.index].extra_write_files
         cloudinit_runcmd_extra              = var.autoscaler_nodepools[count.index].extra_runcmd
         metadata_route_repair_script        = local.metadata_route_repair_script

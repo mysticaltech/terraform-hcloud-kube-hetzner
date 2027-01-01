@@ -3,7 +3,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-template="$repo_root/packer-template/hcloud-leapmicro-snapshots.pkr.hcl"
+templates=(
+  "$repo_root/packer-template/hcloud-leapmicro-snapshots.pkr.hcl"
+  "$repo_root/packer-template/hcloud-leap-immutable-snapshots.pkr.hcl"
+)
 now="$(date +%s)"
 minimum_remaining_lifetime=$((90 * 24 * 60 * 60))
 
@@ -45,8 +48,10 @@ check_anchor() {
     echo "FAIL: $label trust anchor expires in less than 90 days" >&2
     exit 1
   fi
-  grep -Fq "$expected_fingerprint" "$template" \
-    || { echo "FAIL: $label fingerprint is not pinned in the Packer template" >&2; exit 1; }
+  for template in "${templates[@]}"; do
+    grep -Fq "$expected_fingerprint" "$template" \
+      || { echo "FAIL: $label fingerprint is not pinned in $(basename "$template")" >&2; exit 1; }
+  done
   echo "PASS: $label trust anchor $expected_fingerprint"
 }
 

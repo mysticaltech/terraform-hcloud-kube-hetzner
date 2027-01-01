@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.5.0"
+  # version = "3.6.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -258,6 +258,7 @@ module "kube-hetzner" {
 
   # Node OS (immutable):
   # - Default for new nodepools is openSUSE Leap Micro ("leapmicro", stable).
+  # - Opt-in successor: openSUSE Leap 16.1 Immutable ("leap-immutable", built with packer-template/hcloud-leap-immutable-snapshots.pkr.hcl).
   # - Existing nodepools keep their current OS on upgrade (MicroOS by default) unless you set `os`.
   # Set `os` per nodepool (and optionally per node in `agent_nodepools[].nodes`).
 
@@ -279,7 +280,8 @@ module "kube-hetzner" {
       # hcloud_labels = { "environment" = "production" }
       taints = [],
       count  = 1
-      # os          = "leapmicro" # valid: "leapmicro" | "microos"
+      # os                  = "leapmicro" # valid: "leapmicro" | "leap-immutable" | "microos"
+      # disable_longhorn_v2 = true        # optional (null defaults to !allow_scheduling_on_control_plane)
       # swap_size   = "2G" # remember to add the suffix, examples: 512M, 1G
       # zram_size   = "2G" # remember to add the suffix, examples: 512M, 1G
       # Default control-plane kubelet_args are size-aware when left at the schema default:
@@ -381,7 +383,8 @@ module "kube-hetzner" {
       # }
       taints = [],
       count  = 1
-      # os          = "leapmicro" # valid: "leapmicro" | "microos"
+      # os                  = "leapmicro" # valid: "leapmicro" | "leap-immutable" | "microos"
+      # disable_longhorn_v2 = false       # set true on non-storage pools when longhorn_data_engine = "v2" | "both"
       # subnet_ip_range = "10.0.0.0/16"  # Optional: override default subnet range
       # swap_size   = "2G" # remember to add the suffix, examples: 512M, 1G
       # zram_size   = "2G" # remember to add the suffix, examples: 512M, 1G
@@ -474,6 +477,8 @@ module "kube-hetzner" {
       # Optional: attach one or more additional Hetzner Volumes per node (pool-level or per-node in `nodes`).
       # Set format = false (and omit mount_path) for raw, unformatted, unmounted block devices
       # (for example Longhorn V2 SPDK, Ceph, ZFS, or custom LVM).
+      # When longhorn_data_engine = "v2" or "both", raw volumes labeled
+      # "kube-hetzner/longhorn-v2-disk" = "true" are automatically registered as Longhorn V2 block disks.
       # attached_volumes = [
       #   {
       #     size       = 50
@@ -483,6 +488,7 @@ module "kube-hetzner" {
       #   {
       #     size   = 100
       #     format = false  # raw block device; mount_path must be omitted when format = false
+      #     labels = { "kube-hetzner/longhorn-v2-disk" = "true" }
       #   }
       # ]
 
@@ -685,7 +691,8 @@ module "kube-hetzner" {
   #    name        = "autoscaled-small"
   #    server_type = "cx33"
   #    location    = "nbg1"
-  #    # os          = "leapmicro" # optional; must be the same for all autoscaler nodepools
+  #    # os                  = "leapmicro" # optional ("leapmicro" | "leap-immutable" | "microos"); must be the same for all autoscaler nodepools
+  #    # disable_longhorn_v2 = false       # set true to skip hugepages/nvme_tcp setup on non-storage autoscaler pools
   #    # Add the arg --enforce-node-group-min-size=true in the cluster_autoscaler_extra_args option below if you want min_nodes to be effective
   #    min_nodes   = 0
   #    max_nodes   = 5
@@ -879,6 +886,17 @@ module "kube-hetzner" {
 
   # how many replica volumes should longhorn create (default is 3).
   # longhorn_replica_count = 1
+
+  # Longhorn data engine mode: "v1" (default classic filesystem engine), "v2" (SPDK userspace block engine),
+  # or "both" (run V1 and V2 side by side). V2 requires >= 2 vCPUs and RAM >= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB
+  # on every V2-enabled node (set disable_longhorn_v2 = true on non-storage nodepools/nodes), and creates a `longhorn-v2` StorageClass.
+  # In "v2" mode, static agent longhorn_volume_size disks are left raw and registered as V2 block disks;
+  # in "both" mode, keep longhorn_volume_size for V1 and attach raw attached_volumes labeled
+  # `kube-hetzner/longhorn-v2-disk = "true"` for V2.
+  # longhorn_data_engine       = "v1"
+  # longhorn_v2_hugepages_2mi  = 1024  # 1024 * 2 MiB = 2048 MiB (SPDK minimum; range 1024..65536)
+  # longhorn_v2_cpu_mask       = "0x3" # Hexadecimal SPDK reactor CPU bitmask (default: 2 cores)
+  # longhorn_v2_interrupt_mode = true  # Avoid 100% idle CPU busy-polling on shared/virtualized vCPUs
 
   # When you enable Longhorn, you can go with the default settings and just modify the above two variables OR you can add a longhorn_values variable
   # with all needed helm values, see towards the end of the file in the advanced section. You can also use longhorn_merge_values.
@@ -1644,6 +1662,12 @@ module "kube-hetzner" {
   # hcloud image list --selector 'leapmicro-snapshot=yes,kube-hetzner/k8s-distro=<k3s-or-rke2>'
   # leapmicro_x86_snapshot_id = "1234567"
   # leapmicro_arm_snapshot_id = "1234567"
+
+  # openSUSE Leap 16.1 Immutable snapshot IDs to be used when os = "leap-immutable" (opt-in successor to Leap Micro 6.2).
+  # Per default empty, the most recent image matching kubernetes_distribution is used.
+  # hcloud image list --selector 'leap-immutable-snapshot=yes,kube-hetzner/k8s-distro=<k3s-or-rke2>'
+  # leap_immutable_x86_snapshot_id = "1234567"
+  # leap_immutable_arm_snapshot_id = "1234567"
 
   # MicroOS snapshot IDs to be used (legacy/upgrade). Per default empty, the newest available image matching kubernetes_distribution is used, with older unlabeled images retained as fallback.
   # You can fetch matching IDs with:

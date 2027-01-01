@@ -7,9 +7,9 @@ Routine access, scaling, and cluster-management procedures live here. For incide
 ## Security
 
 ### MicroOS / Leap Micro Hardening
-- **Immutable base OS:** Leap Micro and MicroOS use transactional updates and read-only system partitions by default, reducing host drift and limiting persistence for unauthorized changes.
+- **Immutable base OS:** Leap Micro (`leapmicro`), openSUSE Leap 16.1 Immutable (`leap-immutable`), and MicroOS (`microos`) use transactional updates and read-only system partitions by default, reducing host drift and limiting persistence for unauthorized changes.
 - **Reduced host surface:** Cluster nodes are treated as appliance-style Kubernetes hosts; operational changes should flow through Terraform and Kubernetes manifests rather than ad-hoc host mutation.
-- **SELinux integration:** The module includes SELinux handling for K3s/RKE2 bootstrap paths, with explicit controls and troubleshooting guidance for strict environments.
+- **SELinux integration:** The module includes SELinux handling for K3s/RKE2 bootstrap paths (including `leap-immutable` snapshots built via `packer-template/hcloud-leap-immutable-snapshots.pkr.hcl`), with explicit controls and troubleshooting guidance in [SELinux policy provenance and troubleshooting](selinux.md).
 
 ### Network Isolation
 - **Default deny posture for cluster ingress:** Firewall rules are explicit and can be narrowed to trusted source ranges (`myipv4`/allowlists) for SSH and Kubernetes API exposure.
@@ -256,6 +256,19 @@ For multi-replica NAT tiers (`replicas > 1`), `keepalived` coordinates active/st
 ## Bootstrap Version Overrides
 
 When following a release channel (`k3s_channel` or `rke2_channel` with `rke2_version = ""`) with System Upgrade Controller enabled, set `k3s_bootstrap_version` or `rke2_bootstrap_version` to pin the exact release tag used for initial node and autoscaler bootstrap (verified against reviewed digests or `*_artifact_sha256` / official checksums) while System Upgrade Controller continues tracking the configured channel. Bootstrap overrides are mutually exclusive with `k3s_version` / `rke2_version` and must match the minor version when paired with an explicit minor channel (such as `"v1.36"`).
+
+## Longhorn V2 SPDK Data Engine
+
+Classic Longhorn V1 (`longhorn_data_engine = "v1"`) remains the default. Set `longhorn_data_engine = "v2"` (or `"both"` to run V1 and V2 side by side) with `enable_longhorn = true` to enable the SPDK userspace block engine:
+
+- **Pre-kubelet node setup:** V2-enabled nodes load `nvme_tcp` (fail-closed) and reserve `longhorn_v2_hugepages_2mi` 2 MiB hugepages (default `1024` = `2048 MiB`) via cloud-init before `kubelet` starts, and Longhorn receives `v1DataEngine`, `v2DataEngine`, `dataEngineHugepageEnabled`, `dataEngineMemorySize`, `dataEngineInterruptModeEnabled` (`longhorn_v2_interrupt_mode = true` by default), and `dataEngineCPUMask` (`longhorn_v2_cpu_mask = "0x3"` by default) plus a `longhorn-v2` `StorageClass`.
+- **Chart & Kubernetes versions:** Leaving `longhorn_version` unset defaults to `v1.12.2` when V2 is enabled (keeping `v1.12.0` for V1-only clusters). Optional `v1.13.1` (any chart `>= v1.13.0`) requires Kubernetes `>= v1.34`.
+- **RAM/CPU contract & `disable_longhorn_v2`:** Every V2-enabled node requires at least `2` vCPUs and RAM `>= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB`. Set `disable_longhorn_v2 = true` on non-storage agent/autoscaler pools (or per-node `nodes.<key>.disable_longhorn_v2`) to skip hugepages/`nvme_tcp` setup and label those nodes `node.longhorn.io/disable-v2-data-engine=true`; control planes default to `!allow_scheduling_on_control_plane`.
+- **Raw block disk registration:** In `"v2"` mode, static agent `longhorn_volume_size` Hetzner Volumes are left raw/unformatted and automatically registered as Longhorn V2 block disks (`diskType: block`, `diskDriver: auto`). In `"both"` mode, keep `longhorn_volume_size` for V1 and attach raw `attached_volumes` (`format = false`, `mount_path` omitted) with `labels = { "kube-hetzner/longhorn-v2-disk" = "true" }` for automatic V2 block disk registration.
+- **Migrating an existing Longhorn V1 cluster to V2 (important):**
+  - Do **not** switch an existing `longhorn_data_engine = "v1"` cluster that uses `longhorn_volume_size` directly to `"v2"`: changing `hcloud_volume.longhorn_volume.format` from `"ext4"`/`"xfs"` to `null` forces Hetzner volume replacement (data loss). Instead, switch to `longhorn_data_engine = "both"`, add new V2-capable nodepools or raw `attached_volumes` (`format = false`, `labels = { "kube-hetzner/longhorn-v2-disk" = "true" }`), migrate workloads to `longhorn-v2`, and retire old V1 volumes afterward.
+  - Because `hcloud_server` ignores `user_data` changes after initial creation (`ignore_changes = [user_data]`), flipping `longhorn_data_engine` on an existing cluster does not retroactively configure `nvme_tcp` or `vm.nr_hugepages` on existing static nodes; either roll/replace those nodes (for example via `scripts/roll-node.sh --replace`) or configure `/etc/modules-load.d/99-longhorn-v2.conf` and `/etc/sysctl.d/99-longhorn-v2-hugepages.conf` manually and reboot before scheduling V2 replicas on them.
+- **Changing `longhorn-v2` StorageClass parameters:** Kubernetes treats `StorageClass.parameters` as immutable. If you later change `longhorn_replica_count` or `longhorn_fstype` on a V2-enabled cluster, delete the existing `longhorn-v2` `StorageClass` (`kubectl delete sc longhorn-v2`) before re-applying so `kubectl apply -k /var/post_install` recreates it cleanly.
 
 ---
 

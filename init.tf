@@ -636,11 +636,14 @@ resource "terraform_data" "kustomization" {
       templatefile(
         "${path.module}/templates/longhorn.yaml.tpl",
         {
-          longhorn_namespace  = var.longhorn_namespace
-          longhorn_repository = var.longhorn_repository
-          version             = local.longhorn_version
-          bootstrap           = var.longhorn_helmchart_bootstrap
-          values              = indent(4, local.longhorn_values)
+          longhorn_namespace     = var.longhorn_namespace
+          longhorn_repository    = var.longhorn_repository
+          version                = local.longhorn_version
+          bootstrap              = var.longhorn_helmchart_bootstrap
+          values                 = indent(4, local.longhorn_values)
+          longhorn_v2_enabled    = local.longhorn_v2_enabled
+          longhorn_replica_count = var.longhorn_replica_count
+          longhorn_fstype        = var.longhorn_fstype
         }
       ),
       var.enable_hetzner_csi ? templatefile(
@@ -842,11 +845,14 @@ resource "terraform_data" "kustomization" {
     content = templatefile(
       "${path.module}/templates/longhorn.yaml.tpl",
       {
-        longhorn_namespace  = var.longhorn_namespace
-        longhorn_repository = var.longhorn_repository
-        version             = local.longhorn_version
-        bootstrap           = var.longhorn_helmchart_bootstrap
-        values              = indent(4, local.longhorn_values)
+        longhorn_namespace     = var.longhorn_namespace
+        longhorn_repository    = var.longhorn_repository
+        version                = local.longhorn_version
+        bootstrap              = var.longhorn_helmchart_bootstrap
+        values                 = indent(4, local.longhorn_values)
+        longhorn_v2_enabled    = local.longhorn_v2_enabled
+        longhorn_replica_count = var.longhorn_replica_count
+        longhorn_fstype        = var.longhorn_fstype
     })
     destination = "/var/post_install/longhorn.yaml"
   }
@@ -1146,11 +1152,14 @@ resource "terraform_data" "rke2_kustomization" {
       templatefile(
         "${path.module}/templates/longhorn.yaml.tpl",
         {
-          longhorn_namespace  = var.longhorn_namespace
-          longhorn_repository = var.longhorn_repository
-          version             = local.longhorn_version
-          bootstrap           = var.longhorn_helmchart_bootstrap
-          values              = indent(4, local.longhorn_values)
+          longhorn_namespace     = var.longhorn_namespace
+          longhorn_repository    = var.longhorn_repository
+          version                = local.longhorn_version
+          bootstrap              = var.longhorn_helmchart_bootstrap
+          values                 = indent(4, local.longhorn_values)
+          longhorn_v2_enabled    = local.longhorn_v2_enabled
+          longhorn_replica_count = var.longhorn_replica_count
+          longhorn_fstype        = var.longhorn_fstype
         }
       ),
       var.enable_hetzner_csi ? templatefile(
@@ -1334,11 +1343,14 @@ resource "terraform_data" "rke2_kustomization" {
     content = templatefile(
       "${path.module}/templates/longhorn.yaml.tpl",
       {
-        longhorn_namespace  = var.longhorn_namespace
-        longhorn_repository = var.longhorn_repository
-        version             = local.longhorn_version
-        bootstrap           = var.longhorn_helmchart_bootstrap
-        values              = indent(4, local.longhorn_values)
+        longhorn_namespace     = var.longhorn_namespace
+        longhorn_repository    = var.longhorn_repository
+        version                = local.longhorn_version
+        bootstrap              = var.longhorn_helmchart_bootstrap
+        values                 = indent(4, local.longhorn_values)
+        longhorn_v2_enabled    = local.longhorn_v2_enabled
+        longhorn_replica_count = var.longhorn_replica_count
+        longhorn_fstype        = var.longhorn_fstype
     })
     destination = "/var/post_install/longhorn.yaml"
   }
