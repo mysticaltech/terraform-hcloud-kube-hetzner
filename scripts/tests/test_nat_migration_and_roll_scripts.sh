@@ -17,6 +17,7 @@ export KH_TEST_LONGHORN_REPLICAS_FILE="$TMP_BASE/logs/lh_replicas"
 export KH_TEST_POST_IPV4_FILE="$TMP_BASE/logs/post_ipv4"
 export KH_TEST_KEEP_IPV4_FILE="$TMP_BASE/logs/keep_ipv4"
 export KH_TEST_KUBECTL_FAIL_ONCE_FILE="$TMP_BASE/logs/kctl_fail_once"
+export KH_TEST_EXTRA_PLAN_SERVER_FILE="$TMP_BASE/logs/extra_plan_server"
 
 # Mock terraform
 cat > "$TMP_BASE/bin/terraform" <<'EOF'
@@ -118,10 +119,27 @@ SHOW
     esac
     ;;
   plan)
+    for arg in "$@"; do
+      case "$arg" in
+        -out=*) touch "${arg#-out=}" ;;
+      esac
+    done
     if [ -f "$KH_TEST_KEEP_IPV4_FILE" ]; then
       echo "No changes. Your infrastructure matches the configuration."
     else
       echo "      + ipv4_enabled = false"
+    fi
+    exit 0
+    ;;
+  show)
+    if [ -f "$KH_TEST_EXTRA_PLAN_SERVER_FILE" ]; then
+      cat <<'JSON'
+{"resource_changes":[{"address":"module.kube-hetzner.module.agents[\"0-0-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["delete","create"]}},{"address":"module.kube-hetzner.module.agents[\"0-1-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["update"]}}]}
+JSON
+    else
+      cat <<'JSON'
+{"resource_changes":[{"address":"module.kube-hetzner.module.agents[\"0-0-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["update"]}}]}
+JSON
     fi
     exit 0
     ;;
@@ -280,14 +298,15 @@ printf 'pvc-rep-1 k3s-agent-bbb\n' > "$KH_TEST_LONGHORN_REPLICAS_FILE"
 touch "$KH_TEST_KUBECTL_FAIL_ONCE_FILE"
 /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --execute >/dev/null
 [ ! -f "$KH_TEST_KUBECTL_FAIL_ONCE_FILE" ]
+grep -Fq 'terraform plan -input=false -no-color -target=module.kube-hetzner.module.agents["0-0-agent"].hcloud_server.server' "$LOG_FILE"
 grep -Fq 'kubectl cordon k3s-agent-bbb' "$LOG_FILE"
 grep -Fq 'kubectl -n longhorn-system patch nodes.longhorn.io k3s-agent-bbb --type=merge -p {"spec":{"allowScheduling":false,"evictionRequested":true}}' "$LOG_FILE"
 grep -Fq 'kubectl drain k3s-agent-bbb --ignore-daemonsets --delete-emptydir-data --timeout=300s' "$LOG_FILE"
-grep -Fq 'terraform apply -auto-approve -input=false -target=module.kube-hetzner.module.agents["0-0-agent"].hcloud_server.server' "$LOG_FILE"
+grep -Fq 'terraform apply -auto-approve -input=false ' "$LOG_FILE"
 grep -Fq 'kubectl uncordon k3s-agent-bbb' "$LOG_FILE"
 grep -Fq 'kubectl -n longhorn-system patch nodes.longhorn.io k3s-agent-bbb --type=merge -p {"spec":{"allowScheduling":true,"evictionRequested":false}}' "$LOG_FILE"
 
-echo "=== Test 5: roll-node.sh --replace full module + attached volumes + floating IP + drain guard + Longhorn re-enable ==="
+echo "=== Test 5: roll-node.sh --replace full module + attached volumes + floating IP + unselected-server plan guard + Longhorn re-enable ==="
 : > "$LOG_FILE"
 /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --replace --execute >/dev/null
 grep -Fq 'kubectl delete node k3s-agent-bbb --ignore-not-found=true' "$LOG_FILE"
@@ -297,9 +316,21 @@ grep -Fq -- '-target=module.kube-hetzner.hcloud_volume.attached_agent_volume["0-
 grep -Fq -- '-target=module.kube-hetzner.terraform_data.configure_attached_agent_volume["0-0-agent-0"]' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.hcloud_floating_ip_assignment.agents["0-0-agent"]' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.terraform_data.configure_floating_ip["0-0-agent"]' "$LOG_FILE"
-grep -Fq -- '-target=module.kube-hetzner.terraform_data.agent_drain_on_destroy["0-0-agent"]' "$LOG_FILE"
+# Must NOT target agent_drain_on_destroy directly (its depends_on pulls all of module.agents)
+! grep -Fq -- '-target=module.kube-hetzner.terraform_data.agent_drain_on_destroy["0-0-agent"]' "$LOG_FILE"
 # Same node name returned (append_random_suffix=false case): Longhorn scheduling must be re-enabled!
 grep -Fq 'kubectl -n longhorn-system patch nodes.longhorn.io k3s-agent-bbb --type=merge -p {"spec":{"allowScheduling":true,"evictionRequested":false}}' "$LOG_FILE"
+
+# Unselected server mutation guard: must abort BEFORE cordoning/draining/applying!
+: > "$LOG_FILE"
+touch "$KH_TEST_EXTRA_PLAN_SERVER_FILE"
+if /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --replace --execute >/dev/null 2>&1; then
+  echo "ERROR: roll-node.sh must refuse a plan that mutates unselected hcloud_server resources!" >&2
+  exit 1
+fi
+! grep -Fq 'kubectl cordon' "$LOG_FILE"
+! grep -Fq 'terraform apply' "$LOG_FILE"
+rm -f "$KH_TEST_EXTRA_PLAN_SERVER_FILE"
 
 echo "=== Test 6: roll-node.sh --replace CP quorum & RKE2 CP0 split-brain guards ==="
 # 2-CP cluster must refuse --replace
@@ -344,6 +375,7 @@ cat > "$KH_TEST_STATE_FILE" <<'STATE'
 module.kube-hetzner.hcloud_load_balancer.cluster[0]
 module.kube-hetzner.hcloud_server.nat_router[0]
 module.kube-hetzner.module.agents["0-0-agent"].hcloud_server.server
+module.kube-hetzner.module.agents["0-0-agent"].hcloud_rdns.server[0]
 STATE
 # Without HCLOUD_TOKEN when LB exists in state, must fail closed
 if (unset HCLOUD_TOKEN TF_VAR_hcloud_token; /bin/bash "$REPO_ROOT/scripts/migrate-to-nat-router.sh" --execute >/dev/null 2>&1); then
@@ -450,5 +482,10 @@ grep -Fq 'POST /primary_ips/5002/actions/unassign' "$MOCK_LOG"
 ! grep -Fq 'DELETE /primary_ips/5002' "$MOCK_LOG"
 grep -Fq 'POST /servers/2001/actions/poweron' "$MOCK_LOG"
 grep -Fq 'PUT /servers/2001 {"labels": {"role": "agent_node"}}' "$MOCK_LOG"
+# Verify RDNS cleanup is applied ONLY AFTER LB detachment (not in a preliminary apply before label exclusion)
+excl_line="$(grep -n 'exclude-from-external-load-balancers=true' "$LOG_FILE" | head -n1 | cut -d: -f1)"
+apply_line="$(grep -n 'terraform apply -auto-approve -input=false -target=module.kube-hetzner.module.agents\["0-0-agent"\].hcloud_server.server -target=module.kube-hetzner.module.agents\["0-0-agent"\].hcloud_rdns.server\[0\]' "$LOG_FILE" | head -n1 | cut -d: -f1)"
+[ -n "$excl_line" ] && [ -n "$apply_line" ] && [ "$excl_line" -lt "$apply_line" ]
+[ "$(grep -c '^terraform apply ' "$LOG_FILE")" -eq 1 ]
 
 echo "PASS: migrate-to-nat-router.sh and roll-node.sh unit tests succeeded (including macOS /bin/bash 3.2 and HCloud LB-safe detach)."

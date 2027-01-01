@@ -498,10 +498,6 @@ migrate_single_node() {
         return 1
       fi
     fi
-    if [ "${#rdns_args[@]}" -gt 0 ]; then
-      echo "Removing RDNS entries before Primary IP detachment..."
-      "$IAC_CLI" apply -auto-approve -input=false "${rdns_args[@]}"
-    fi
     echo "Temporarily excluding $node_name from external CCM Load Balancers..."
     "${KCTL[@]}" label node "$node_name" node.kubernetes.io/exclude-from-external-load-balancers=true --overwrite
 

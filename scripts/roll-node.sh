@@ -466,8 +466,7 @@ collect_replace_targets() {
       "${mod_prefix}terraform_data.configure_longhorn_volume[${node_key}]" \
       "${mod_prefix}hcloud_floating_ip_assignment.agents[${node_key}]" \
       "${mod_prefix}terraform_data.configure_floating_ip[${node_key}]" \
-      "${mod_prefix}terraform_data.nat_router_agent_route_reconcile[${node_key}]" \
-      "${mod_prefix}terraform_data.agent_drain_on_destroy[${node_key}]"; do
+      "${mod_prefix}terraform_data.nat_router_agent_route_reconcile[${node_key}]"; do
       if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
         printf '%s\n' "$cand"
       fi
@@ -528,6 +527,72 @@ roll_single_node() {
   echo "=== Rolling $role node: $node_name [$target] ==="
   wait_cluster_healthy "$node_name"
 
+  local plan_args=(plan -input=false -no-color)
+  local has_drain_guard=false
+  if [ "$FORCE_REPLACE" = "true" ]; then
+    local mod_prefix_chk="" node_key_chk=""
+    if [ "$role" = "agent" ]; then
+      mod_prefix_chk="${target%%module.agents\[*}"
+      node_key_chk="$(extract_quoted_node_key "$target")"
+      if printf '%s\n' "$STATE_LIST" | grep -Fxq "${mod_prefix_chk}terraform_data.agent_drain_on_destroy[${node_key_chk}]"; then
+        has_drain_guard=true
+      fi
+    fi
+    plan_args+=("-replace=$target")
+    local dep_target
+    while IFS= read -r dep_target; do
+      [ -n "$dep_target" ] && plan_args+=("-target=$dep_target")
+    done < <(collect_replace_targets "$role" "$target")
+  else
+    plan_args+=("-target=$target")
+  fi
+
+  # Pre-flight plan audit: verify Terraform dependency expansion does not mutate
+  # any unselected hcloud_server (preserves strict one-node-at-a-time safety).
+  local plan_file
+  plan_file="$(mktemp "${TMPDIR:-/tmp}/kh-roll-plan.XXXXXX")"
+  plan_args+=("-out=$plan_file")
+  echo "Generating and auditing plan: $IAC_CLI ${plan_args[*]}"
+  if ! "$IAC_CLI" "${plan_args[@]}"; then
+    rm -f "$plan_file"
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    local plan_json_file="${plan_file}.json"
+    if ! "$IAC_CLI" show -json "$plan_file" > "$plan_json_file" 2>&1; then
+      echo "ERROR: Failed to inspect saved plan with '$IAC_CLI show -json':" >&2
+      cat "$plan_json_file" >&2
+      rm -f "$plan_file" "$plan_json_file"
+      return 1
+    fi
+    if ! python3 - "$target" "$plan_json_file" <<'PY'
+import json, sys
+allowed, plan_path = sys.argv[1], sys.argv[2]
+with open(plan_path, encoding="utf-8") as fh:
+    data = json.load(fh)
+bad = []
+for rc in data.get("resource_changes", []):
+    if rc.get("type") != "hcloud_server":
+        continue
+    acts = (rc.get("change") or {}).get("actions") or []
+    if acts in ([], ["no-op"], ["read"]):
+        continue
+    if rc.get("address") != allowed:
+        bad.append(f"{rc.get('address')} ({','.join(acts)})")
+if bad:
+    print("ERROR: Targeted plan would also mutate unselected hcloud_server resource(s):", file=sys.stderr)
+    for item in bad:
+        print(f"  - {item}", file=sys.stderr)
+    print("Refusing to break serial one-node-at-a-time safety.", file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+      rm -f "$plan_file" "$plan_json_file"
+      return 1
+    fi
+    rm -f "$plan_json_file"
+  fi
+
   echo "Cordoning $node_name..."
   "${KCTL[@]}" cordon "$node_name"
 
@@ -541,21 +606,20 @@ roll_single_node() {
     --delete-emptydir-data \
     --timeout="${DRAIN_TIMEOUT}s"
 
-  local apply_args=(apply -auto-approve -input=false)
   if [ "$FORCE_REPLACE" = "true" ]; then
     echo "Deleting stale Kubernetes node object $node_name prior to replacement..."
     "${KCTL[@]}" delete node "$node_name" --ignore-not-found=true
-    apply_args+=("-replace=$target")
-    local dep_target
-    while IFS= read -r dep_target; do
-      [ -n "$dep_target" ] && apply_args+=("-target=$dep_target")
-    done < <(collect_replace_targets "$role" "$target")
-  else
-    apply_args+=("-target=$target")
   fi
 
-  echo "Running: $IAC_CLI ${apply_args[*]}"
-  "$IAC_CLI" "${apply_args[@]}"
+  echo "Applying audited plan for $target..."
+  if ! "$IAC_CLI" apply -auto-approve -input=false "$plan_file"; then
+    rm -f "$plan_file"
+    return 1
+  fi
+  rm -f "$plan_file"
+  if [ "$has_drain_guard" = "true" ] && [ "$AUTO_FINAL_APPLY" != "true" ]; then
+    echo "Note: agent_drain_on_destroy was excluded from targeted replacement to avoid pulling unselected agents via depends_on; run a final '$IAC_CLI apply' (or pass --final-apply) to re-arm the drain guard on $node_name."
+  fi
 
   post_name="$(extract_server_field "$target" "name" || echo "$node_name")"
   wait_cluster_healthy "$post_name"
