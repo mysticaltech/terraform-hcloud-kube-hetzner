@@ -654,7 +654,7 @@ variable "kubernetes_api_port" {
 
 
 variable "nat_router" {
-  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
+  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes. For migrating an existing public cluster onto nat_router without power-cycling every node at once, first apply with retain_node_public_ips = true to provision the NAT router and persist private fallback default routes on all static nodes, then set retain_node_public_ips = false and migrate nodes serially with scripts/migrate-to-nat-router.sh."
   nullable    = true
   default     = null
   type = object({
@@ -667,6 +667,7 @@ variable "nat_router" {
     replicas               = optional(number, null)
     locations              = optional(list(string), [])
     enable_placement_group = optional(bool, false)
+    retain_node_public_ips = optional(bool, false)
     extra_runcmd           = optional(list(string), [])
   })
 

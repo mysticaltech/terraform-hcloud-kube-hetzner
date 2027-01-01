@@ -1502,8 +1502,8 @@ EOT
         os_snapshot_id : nodepool_obj.os_snapshot_id
         placement_group_index : nodepool_obj.placement_group == null ? nodepool_obj.placement_group_index + floor(node_index / 10) : nodepool_obj.placement_group_index,
         placement_group : nodepool_obj.placement_group,
-        disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.use_nat_router,
-        disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.use_nat_router,
+        disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.nat_router_force_private_nodes,
+        disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.nat_router_force_private_nodes,
         primary_ipv4_id : nodepool_obj.primary_ipv4_id,
         primary_ipv6_id : nodepool_obj.primary_ipv6_id,
         network_id : 0,
@@ -1542,8 +1542,8 @@ EOT
           placement_group_index : nodepool_obj.placement_group_index,
           placement_group : nodepool_obj.placement_group,
           index : floor(tonumber(node_key)),
-          disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.use_nat_router,
-          disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.use_nat_router,
+          disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.nat_router_force_private_nodes,
+          disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.nat_router_force_private_nodes,
           primary_ipv4_id : nodepool_obj.primary_ipv4_id,
           primary_ipv6_id : nodepool_obj.primary_ipv6_id,
           network_id : 0,
@@ -1559,8 +1559,8 @@ EOT
           annotations : merge(nodepool_obj.annotations, coalesce(node_obj.annotations, {})),
           hcloud_labels : merge(nodepool_obj.hcloud_labels, coalesce(node_obj.hcloud_labels, {})),
           taints : compact(concat(local.default_control_plane_taints, nodepool_obj.taints, coalesce(node_obj.taints, []))),
-          disable_ipv4 : !coalesce(node_obj.enable_public_ipv4, nodepool_obj.enable_public_ipv4) || local.use_nat_router,
-          disable_ipv6 : !coalesce(node_obj.enable_public_ipv6, nodepool_obj.enable_public_ipv6) || local.use_nat_router,
+          disable_ipv4 : !coalesce(node_obj.enable_public_ipv4, nodepool_obj.enable_public_ipv4) || local.nat_router_force_private_nodes,
+          disable_ipv6 : !coalesce(node_obj.enable_public_ipv6, nodepool_obj.enable_public_ipv6) || local.nat_router_force_private_nodes,
           extra_write_files : concat(nodepool_obj.extra_write_files, coalesce(node_obj.extra_write_files, [])),
           extra_runcmd : concat(nodepool_obj.extra_runcmd, coalesce(node_obj.extra_runcmd, [])),
           attached_volumes : concat(nodepool_obj.attached_volumes, coalesce(node_obj.attached_volumes, [])),
@@ -1611,8 +1611,8 @@ EOT
         os_snapshot_id : nodepool_obj.os_snapshot_id
         placement_group_index : nodepool_obj.placement_group == null ? nodepool_obj.placement_group_index + floor(node_index / 10) : nodepool_obj.placement_group_index,
         placement_group : nodepool_obj.placement_group,
-        disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.use_nat_router,
-        disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.use_nat_router,
+        disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.nat_router_force_private_nodes,
+        disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.nat_router_force_private_nodes,
         primary_ipv4_id : nodepool_obj.primary_ipv4_id,
         primary_ipv6_id : nodepool_obj.primary_ipv6_id,
         network_scope : nodepool_obj.network_scope,
@@ -1658,8 +1658,8 @@ EOT
           placement_group_index : nodepool_obj.placement_group_index,
           placement_group : nodepool_obj.placement_group,
           index : floor(tonumber(node_key)),
-          disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.use_nat_router,
-          disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.use_nat_router,
+          disable_ipv4 : !nodepool_obj.enable_public_ipv4 || local.nat_router_force_private_nodes,
+          disable_ipv6 : !nodepool_obj.enable_public_ipv6 || local.nat_router_force_private_nodes,
           primary_ipv4_id : nodepool_obj.primary_ipv4_id,
           primary_ipv6_id : nodepool_obj.primary_ipv6_id,
           network_scope : nodepool_obj.network_scope,
@@ -1677,8 +1677,8 @@ EOT
           hcloud_labels : merge(nodepool_obj.hcloud_labels, coalesce(node_obj.hcloud_labels, {})),
           extra_firewall_ids : distinct(concat(nodepool_obj.extra_firewall_ids, coalesce(node_obj.extra_firewall_ids, []))),
           taints : compact(concat(local.default_agent_taints, nodepool_obj.taints, coalesce(node_obj.taints, []))),
-          disable_ipv4 : !coalesce(node_obj.enable_public_ipv4, nodepool_obj.enable_public_ipv4) || local.use_nat_router,
-          disable_ipv6 : !coalesce(node_obj.enable_public_ipv6, nodepool_obj.enable_public_ipv6) || local.use_nat_router,
+          disable_ipv4 : !coalesce(node_obj.enable_public_ipv4, nodepool_obj.enable_public_ipv4) || local.nat_router_force_private_nodes,
+          disable_ipv6 : !coalesce(node_obj.enable_public_ipv6, nodepool_obj.enable_public_ipv6) || local.nat_router_force_private_nodes,
           network_scope : try(coalesce(node_obj.network_scope, nodepool_obj.network_scope), null),
           network_id : try(coalesce(node_obj.network_scope, nodepool_obj.network_scope), null) == "primary" ? 0 : coalesce(node_obj.network_id, nodepool_obj.network_id, 0),
           extra_write_files : concat(nodepool_obj.extra_write_files, coalesce(node_obj.extra_write_files, [])),
@@ -2058,7 +2058,84 @@ EOT
 
   use_existing_network = var.existing_network != null
 
-  use_nat_router = var.nat_router != null
+  nat_router_node_route_reconcile_script = <<-EOT
+    set -euo pipefail
+    : "$${KH_NETWORK_IPV4_CIDR:?KH_NETWORK_IPV4_CIDR must be set}"
+    : "$${KH_NETWORK_GW_IPV4:?KH_NETWORK_GW_IPV4 must be set}"
+    : "$${KH_NAT_GATEWAY_IP:?KH_NAT_GATEWAY_IP must be set}"
+    METRIC=30000
+
+    PRIV_IF=$(ip -4 route show "$KH_NETWORK_IPV4_CIDR" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
+    if [ -z "$PRIV_IF" ]; then
+      ROUTE_LINE=$(ip -4 route get "$KH_NETWORK_GW_IPV4" 2>/dev/null || true)
+      if [ -n "$ROUTE_LINE" ] && ! printf '%s\n' "$ROUTE_LINE" | grep -q ' via '; then
+        PRIV_IF=$(printf '%s\n' "$ROUTE_LINE" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' | head -n 1)
+      fi
+    fi
+    if [ -z "$PRIV_IF" ]; then
+      echo "ERROR: Could not determine private network interface for $KH_NETWORK_IPV4_CIDR ($KH_NETWORK_GW_IPV4)." >&2
+      exit 1
+    fi
+
+    if ! systemctl is-active --quiet NetworkManager; then
+      echo "ERROR: NetworkManager is not active; cannot persist private fallback default route for NAT router migration." >&2
+      exit 1
+    fi
+
+    NM_UUID=$(nmcli -g GENERAL.CON-UUID device show "$PRIV_IF" 2>/dev/null | head -n 1)
+    if [ -z "$NM_UUID" ] || [ "$NM_UUID" = "--" ]; then
+      echo "ERROR: No active NetworkManager connection UUID found for $PRIV_IF." >&2
+      exit 1
+    fi
+
+    PERSISTED_ROUTES=$(nmcli -g ipv4.routes connection show "$NM_UUID" 2>/dev/null || true)
+    printf '%s\n' "$PERSISTED_ROUTES" | tr ',' '\n' | while IFS= read -r ROUTE; do
+      ROUTE=$(printf '%s\n' "$ROUTE" | awk '{$1=$1; print}')
+      case "$ROUTE" in
+        "0.0.0.0/0 "*)
+          nmcli connection modify "$NM_UUID" -ipv4.routes "$ROUTE"
+          ;;
+      esac
+    done
+
+    nmcli connection modify "$NM_UUID" +ipv4.routes "0.0.0.0/0 $KH_NETWORK_GW_IPV4 $METRIC"
+    nmcli connection modify "$NM_UUID" ipv4.never-default yes
+    nmcli connection modify "$NM_UUID" ipv6.never-default yes
+    nmcli connection modify "$NM_UUID" ipv4.route-metric "$METRIC"
+    nmcli device reapply "$PRIV_IF" >/dev/null 2>&1 || nmcli connection up "$NM_UUID" >/dev/null
+
+    if ! nmcli -g ipv4.routes connection show "$NM_UUID" | tr ',' '\n' | awk -v gw="$KH_NETWORK_GW_IPV4" -v mt="$METRIC" '$1=="0.0.0.0/0" && $2==gw && $3==mt {found=1} END {exit !found}'; then
+      echo "ERROR: Persisted NetworkManager fallback route verification failed on $PRIV_IF ($NM_UUID)." >&2
+      exit 1
+    fi
+
+    if ! ip -4 route show default dev "$PRIV_IF" | grep -Fq "via $KH_NETWORK_GW_IPV4"; then
+      ip -4 route replace default via "$KH_NETWORK_GW_IPV4" dev "$PRIV_IF" metric "$METRIC"
+    fi
+    if ! ip -4 route show default dev "$PRIV_IF" | grep -Fq "via $KH_NETWORK_GW_IPV4"; then
+      echo "ERROR: Runtime fallback default route via $KH_NETWORK_GW_IPV4 on $PRIV_IF is missing." >&2
+      exit 1
+    fi
+
+    PING_OK=false
+    for _ in $(seq 1 15); do
+      if ping -c 1 -W 2 "$KH_NAT_GATEWAY_IP" >/dev/null 2>&1; then
+        PING_OK=true
+        break
+      fi
+      sleep 2
+    done
+    if [ "$PING_OK" != "true" ]; then
+      echo "ERROR: NAT gateway $KH_NAT_GATEWAY_IP is not reachable over private interface $PRIV_IF." >&2
+      exit 1
+    fi
+
+    echo "Verified persisted private fallback default route (0.0.0.0/0 via $KH_NETWORK_GW_IPV4 metric $METRIC on $PRIV_IF) and NAT gateway reachability ($KH_NAT_GATEWAY_IP)."
+  EOT
+
+  use_nat_router                    = var.nat_router != null
+  nat_router_retain_node_public_ips = var.nat_router != null && try(var.nat_router.retain_node_public_ips, false)
+  nat_router_force_private_nodes    = local.use_nat_router && !local.nat_router_retain_node_public_ips
 
   use_per_nodepool_subnets = var.network_subnet_mode == "per_nodepool"
 
