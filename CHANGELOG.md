@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] - 2027-01-02
+
 ### ⚠️ Upgrade Notes
 
 - **Zero protected cloud infrastructure replacement**: Upgrading an existing cluster from `v3.7.0` to `v3.8.0` does **not** recreate or destroy any Hetzner servers, networks, volumes, load balancers, or IPs. Existing clusters using default unset addon versions see an expected, idempotent operational `terraform_data.kustomization` + `post_install_readiness` (or `rke2_kustomization` + `rke2_post_install_readiness`, plus `configure_autoscaler` when autoscaler pools exist) replay to roll out the updated addon charts and manifests; pin any individual `*_version` variable if you want to stay on an older addon release.
