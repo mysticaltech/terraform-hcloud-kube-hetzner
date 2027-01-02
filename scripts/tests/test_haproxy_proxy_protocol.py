@@ -59,7 +59,7 @@ class HAProxyProtocol(unittest.TestCase):
                 port = reservation.getsockname()[1]
             address = f"[{host}]:{port}" if ipv6 else f"{host}:{port}"
             cfg = root / "haproxy.cfg"
-            # Pinned controller v3.2.12 emits this conditional expect-proxy rule
+            # Pinned controller v3.2.19 emits this conditional expect-proxy rule
             # in pkg/haproxy/rules/reqProxyProtocol.go for its source-IP map.
             cfg.write_text(f"""global
   maxconn 32

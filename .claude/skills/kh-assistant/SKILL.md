@@ -116,7 +116,7 @@ grep 'variable "<name>"' variables.tf
 
 ### Current v3 Baseline
 
-Verify the live tag at startup; the checked-in release baseline is **v3.7.0**.
+Verify the live tag at startup; the checked-in release baseline is **v3.8.0**.
 
 | Fact | Current contract |
 |------|------------------|

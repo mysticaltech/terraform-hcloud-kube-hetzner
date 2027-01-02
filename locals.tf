@@ -324,20 +324,20 @@ EOT
   rke2_public_join_endpoint  = local.control_plane_public_host_formatted == null ? null : "https://${local.control_plane_public_host_formatted}:9345"
   rke2_join_endpoint         = local.node_transport_tailscale_enabled ? local.tailscale_rke2_join_endpoint : (local.multinetwork_overlay_enabled ? local.rke2_public_join_endpoint : local.rke2_private_join_endpoint)
 
-  # Reviewed on 2026-07-05 from upstream release metadata and Helm chart indexes.
+  # Reviewed on 2027-01-02 from upstream release metadata and Helm chart indexes.
   # Unset addon version variables use this matrix; set "latest" only when an
   # install should keep following upstream latest behavior.
   addon_default_versions = {
-    hetzner_ccm    = "1.33.0"
-    hetzner_csi    = "2.21.2"
+    hetzner_ccm    = "1.39.3"
+    hetzner_csi    = "2.25.0"
     kured          = "1.23.0"
-    calico         = "v3.32.1"
+    calico         = "v3.32.4"
     traefik        = "42.4.3"
     nginx          = "4.15.1"
-    haproxy        = "1.52.1"
-    longhorn       = "v1.12.0"
-    csi_driver_smb = "1.20.3"
-    cert_manager   = "v1.20.3"
+    haproxy        = "1.54.4"
+    longhorn       = "v1.12.2"
+    csi_driver_smb = "1.20.4"
+    cert_manager   = "v1.20.5"
     rancher        = "2.14.3"
   }
 
@@ -1123,18 +1123,18 @@ EOT
   # Future upstream channel movement must arrive through a module update instead
   # of silently changing root-executed bytes during node bootstrap.
   k3s_channel_release_manifest = {
-    stable  = "v1.36.3+k3s1"
-    latest  = "v1.36.3+k3s1"
+    stable  = "v1.37.4+k3s1"
+    latest  = "v1.37.4+k3s1"
     testing = "v1.18.2-rc3+k3s1"
     "v1.33" = "v1.33.13+k3s2"
-    "v1.36" = "v1.36.3+k3s1"
+    "v1.36" = "v1.36.8+k3s1"
     "v1.37" = "v1.37.4+k3s1"
   }
   rke2_channel_release_manifest = {
-    stable  = "v1.35.7+rke2r1"
-    latest  = "v1.36.3+rke2r1"
+    stable  = "v1.37.4+rke2r1"
+    latest  = "v1.37.4+rke2r1"
     testing = "v1.18.9-beta22+rke2"
-    "v1.36" = "v1.36.3+rke2r1"
+    "v1.36" = "v1.36.8+rke2r1"
     "v1.37" = "v1.37.4+rke2r1"
   }
 

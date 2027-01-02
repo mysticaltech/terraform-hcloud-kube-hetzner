@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.7.0"
+  # version = "3.8.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.7.0"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.8.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.7.0"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.8.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -945,7 +945,7 @@ The example shows three control plane nodepools, each with one node, in differen
   # Example:
   #
   # cluster_autoscaler_image = "registry.k8s.io/autoscaling/cluster-autoscaler"
-  # cluster_autoscaler_version = "v1.33.3"
+  # cluster_autoscaler_version = "v1.34.6"
   # cluster_autoscaler_log_level = 4
   # cluster_autoscaler_log_to_stderr = true
   # cluster_autoscaler_stderr_threshold = "INFO"
@@ -956,14 +956,14 @@ The example shows three control plane nodepools, each with one node, in differen
 * **Cluster Autoscaler Binary Configuration (Conditional on `autoscaler_nodepools` being set):**
   * **`cluster_autoscaler_snapshot_selection` (String, Optional):**
     * **Default:** `"id"`; allowed values are `"id"` and `"latest"`.
-    * **Purpose:** `"latest"` passes an OS/distro label selector through `imagesForArch` and the legacy `HCLOUD_IMAGE` fallback. The pinned official autoscaler `v1.33.3` filters available snapshots by actual server architecture and chooses the first `created:desc` result on each create. Custom autoscaler images must support this upstream contract.
+    * **Purpose:** `"latest"` passes an OS/distro label selector through `imagesForArch` and the legacy `HCLOUD_IMAGE` fallback. The pinned official autoscaler `v1.34.6` filters available snapshots by actual server architecture and chooses the first `created:desc` result on each create. Custom autoscaler images must support this upstream contract.
     * **Requirements:** Every configured autoscaler architecture, even in a zero-capacity pool, needs a matching snapshot without a global `*_snapshot_id` pin. MicroOS legacy snapshots without both OS and distro labels are not eligible. Static-only architectures retain their own pins.
     * **Operations:** This bypasses Terraform's image rollout gate for future autoscaled nodes. Retain vetted images, exclude bad images from the selector to roll back future creates, and replace already-created bad nodes separately. See [snapshot selection and rollback](operations.md#snapshot-selection-and-rollback).
   * **`cluster_autoscaler_image` (String, Optional):**
     * **Default:** `registry.k8s.io/autoscaling/cluster-autoscaler` (the official Kubernetes project image).
     * **Purpose:** Allows specifying a custom container image for the Cluster Autoscaler deployment. Useful for air-gapped environments, private registries, or custom builds.
   * **`cluster_autoscaler_version` (String, Optional):**
-    * **Default:** The module likely picks a recent, compatible version.
+    * **Default:** `"v1.34.6"`.
     * **Purpose:** Specifies the version tag for the `cluster_autoscaler_image`.
     * **Recommendation:** Should generally be aligned with your Kubernetes cluster version (i.e., `k3s_version`). Mismatches can lead to incompatibility. The link provided helps find available official versions.
   * **`cluster_autoscaler_log_level` (Number, Optional):**
@@ -1093,9 +1093,9 @@ The example shows three control plane nodepools, each with one node, in differen
 ```terraform
   # To enable Hetzner Storage Box support, you can enable csi-driver-smb, default is "false".
   # enable_csi_driver_smb = true
-  # If you want to specify the version for csi-driver-smb, set it below - otherwise it'll use the latest version available.
+  # If you want to specify the version for csi-driver-smb, set it below; leave unset for the reviewed module default ("1.20.4"), or set "latest".
   # See https://github.com/kubernetes-csi/csi-driver-smb/releases for the available versions.
-  # csi_driver_smb_version = "v1.16.0"
+  # csi_driver_smb_version = "1.20.4"
 ```
 
 * **`enable_csi_driver_smb` (Boolean, Optional):**
@@ -1104,7 +1104,7 @@ The example shows three control plane nodepools, each with one node, in differen
   * **Hetzner Storage Box Context:** Hetzner Storage Boxes can be accessed via SMB/CIFS, making this driver relevant if you want to use Storage Box as persistent storage for your Kubernetes workloads.
   * **Mechanism:** The module will likely deploy the CSI driver components (controller, node plugins) as pods within your cluster.
 * **`csi_driver_smb_version` (String, Optional):**
-  * **Default:** The module likely picks the latest stable version of the driver.
+  * **Default:** `null` (uses the reviewed module default `"1.20.4"`; set `"latest"` or legacy `"*"` to follow the latest chart).
   * **Purpose:** Allows you to pin the `csi-driver-smb` to a specific version. Useful for stability or if you need a particular feature/fix from a specific version. The GitHub releases link provides available versions.
 
 * **iSCSI daemon behavior:**
@@ -1173,7 +1173,7 @@ The example shows three control plane nodepools, each with one node, in differen
   * **Default:** `"v1"`.
   * **Valid values:** `"v1"` (classic filesystem engine), `"v2"` (SPDK userspace block data engine), or `"both"` (run V1 and V2 side by side).
   * **Behavior when `"v2"` or `"both"`:**
-    * Requires `enable_longhorn = true` and `longhorn_version >= v1.12.2` (defaults to `"v1.12.2"` when `longhorn_version` is unset; `"v1"` keeps the `"v1.12.0"` default). Note: Longhorn chart `>= v1.13.0` requires Kubernetes `>= v1.34`.
+    * Requires `enable_longhorn = true` and `longhorn_version >= v1.12.2` (defaults to `"v1.12.2"` when `longhorn_version` is unset for both V1 and V2). Note: Longhorn chart `>= v1.13.0` requires Kubernetes `>= v1.34`.
     * Pre-loads `nvme_tcp` (fail-closed) and configures `vm.nr_hugepages` via cloud-init before `kubelet` starts on V2-enabled nodes, emits Longhorn `DataEngineSpecific` Helm settings (`v1DataEngine`, `v2DataEngine`, `dataEngineHugepageEnabled`, `dataEngineMemorySize`, `dataEngineInterruptModeEnabled`, `dataEngineCPUMask`), and creates a `longhorn-v2` `StorageClass`.
     * Requires at least one V2-enabled node or active autoscaler pool (`disable_longhorn_v2 = false`), and every V2-enabled node must have at least 2 vCPUs and RAM `>= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB`.
     * **Disk registration:** In `"v2"` mode, static agent `longhorn_volume_size` Hetzner Volumes are left raw/unformatted and registered automatically as V2 block disks (`diskType: block`, `diskDriver: auto`). In `"both"` mode, `longhorn_volume_size` remains V1-formatted and raw `attached_volumes` (`format = false`, `mount_path` omitted) with `labels = { "kube-hetzner/longhorn-v2-disk" = "true" }` are automatically registered as V2 block disks.
@@ -1278,13 +1278,13 @@ The example shows three control plane nodepools, each with one node, in differen
     * You want to install and manage a specific version or configuration of the Hetzner CSI driver manually, outside of this module.
 
 ```terraform
-  # If you want to use a specific Hetzner CCM and CSI version, set them below; otherwise, leave them as-is for the latest versions.
+  # If you want to use a specific Hetzner CCM and CSI version, set them below; leave unset for the reviewed module defaults ("1.39.3" / "2.25.0"), or set "latest".
   # See https://github.com/hetznercloud/hcloud-cloud-controller-manager/releases for the available versions.
-  # hetzner_ccm_version = ""
+  # hetzner_ccm_version = "1.39.3"
 ```
 
 * **`hetzner_ccm_version` (String, Optional):**
-  * **Default:** The module likely picks the latest stable version.
+  * **Default:** `null` (uses the reviewed module default `"1.39.3"`; set `"latest"` to resolve the upstream GitHub latest release at plan time).
   * **Purpose:** Allows pinning the [Hetzner Cloud Controller Manager (CCM)](https://github.com/hetznercloud/hcloud-cloud-controller-manager) to a specific version.
   * **Install Method:** v3 always installs Hetzner CCM through the HelmChart manifest. The legacy raw-manifest CCM path was removed.
   * **CCM Role:** The CCM is responsible for integrating Kubernetes with Hetzner Cloud specifics, such as:
@@ -1321,11 +1321,11 @@ The example shows three control plane nodepools, each with one node, in differen
 
 ```terraform
   # See https://github.com/hetznercloud/csi-driver/releases for the available versions.
-  # hetzner_csi_version = ""
+  # hetzner_csi_version = "2.25.0"
 ```
 
 * **`hetzner_csi_version` (String, Optional):**
-  * **Default:** The module likely picks the latest stable version.
+  * **Default:** `null` (uses the reviewed module default `"2.25.0"`; set `"latest"` to resolve the upstream GitHub latest release at plan time).
   * **Purpose:** Allows pinning the Hetzner Cloud CSI driver to a specific version when `enable_hetzner_csi` is `true`.
   * **Reference:** The GitHub releases link provides available versions.
 
@@ -1756,10 +1756,10 @@ Excellent! Let's continue our meticulous dissection.
   * **Purpose:** Selects a reviewed channel snapshot for initial bootstrap and, if `automatically_upgrade_kubernetes = true`, the live channel used by subsequent System Upgrade Controller plans.
   * **Initial-install safety:** A module release maps each accepted channel to one exact release plus architecture-specific payload digests. A later upstream channel movement cannot silently change bootstrap bytes; update the module to consume a newly reviewed snapshot.
   * **Channel Options:**
-    * `"stable"`: Points to the latest stable k3s release.
-    * `"latest"`: Points to the most recent k3s release, which might include release candidates or newer patches than "stable".
+    * `"stable"`: Points to the latest stable k3s release (bootstrap snapshot `v1.37.4+k3s1`).
+    * `"latest"`: Points to the most recent k3s release (bootstrap snapshot `v1.37.4+k3s1`), which might include release candidates or newer patches than "stable".
     * `"testing"`: For pre-release versions. Not for production.
-    * `"v1.33"`, `"v1.36"` and `"v1.37"`: Supported minor-line channels when `k3s_version` is empty. Bootstrap uses a reviewed snapshot; automated upgrades follow only that minor's patch line.
+    * `"v1.33"`, `"v1.36"` and `"v1.37"`: Supported minor-line channels when `k3s_version` is empty. Bootstrap uses a reviewed snapshot (`v1.33` -> `v1.33.13+k3s2`, `v1.36` -> `v1.36.8+k3s1`, `v1.37` -> `v1.37.4+k3s1`); automated upgrades follow only that minor's patch line.
     * Other accepted minor values (e.g., `"v1.30"`, `"v1.29"`): Require an exact `k3s_version`, which owns installation and upgrade behavior.
   * **Rancher Compatibility (⚠️):** Rancher often has specific Kubernetes version compatibility requirements. Choose a `k3s_version` that is supported by the version of Rancher you intend to use (if `enable_rancher = true`). Pinning one minor below the absolute latest stable is still good practice for broader addon compatibility.
   * **Reference:** The k3s documentation links explain channels in detail.
@@ -1767,11 +1767,11 @@ Excellent! Let's continue our meticulous dissection.
 ```terraform
   # Allows to specify the version of the System Upgrade Controller for automated upgrades of k3s
   # See https://github.com/rancher/system-upgrade-controller/releases for the available versions.
-  # system_upgrade_controller_version = "v0.18.0"
+  # system_upgrade_controller_version = "v0.21.1"
 ```
 
 * **`system_upgrade_controller_version` (String, Optional, relevant if `automatically_upgrade_kubernetes = true`):**
-  * **Default:** The module likely picks a recent, compatible version of the System Upgrade Controller.
+  * **Default:** `"v0.21.1"`.
   * **Purpose:** Allows you to pin the version of the Rancher System Upgrade Controller that is deployed to manage k3s upgrades.
   * **Benefit:** Version pinning for stability or if you need a specific feature/fix from a particular controller version.
 
@@ -2146,11 +2146,11 @@ Excellent! Let's continue our meticulous dissection.
 ```terraform
   # You can choose the version of Cilium that you want. By default we keep the version up to date and configure Cilium with compatible settings according to the version.
   # See https://github.com/cilium/cilium/releases for the available versions.
-  # cilium_version = "1.19.3"
+  # cilium_version = "1.19.12"
 ```
 
 * **`cilium_version` (String, Optional, relevant if `cni_plugin = "cilium"`):**
-  * **Default:** `1.19.3`.
+  * **Default:** `1.19.12`.
   * **Purpose:** Allows pinning the Cilium installation to a specific version.
   * **Benefit:** Version stability, access to specific features/fixes.
   * **Compatibility:** The module's default Cilium configurations (if `cilium_values` is not used) are likely tailored to be compatible with the Cilium version it defaults to or the one you specify. Major changes in Cilium versions can alter Helm chart values or feature availability.
@@ -2251,14 +2251,14 @@ Excellent! Let's continue our meticulous dissection.
   * **Purpose:** Specifies the Loadbalancer Acceleration mode for Cilium (loadBalancer.acceleration). 
 
 ```terraform
-  # You can choose the version of Calico that you want. By default, the latest is used.
+  # You can choose the version of Calico that you want; leave unset for the reviewed module default ("v3.32.4"), or set "latest".
   # More info on available versions can be found at https://github.com/projectcalico/calico/releases
   # Please note that if you are getting 403s from Github, it's also useful to set the version manually. However there is rarely a need for that!
-  # calico_version = "v3.27.2" # optional pin; null/default fetches the latest release metadata
+  # calico_version = "v3.32.4" # optional pin; unset uses the reviewed module default ("v3.32.4"), "latest" fetches upstream latest
 ```
 
 * **`calico_version` (String, Optional, relevant if `cni_plugin = "calico"`):**
-  * **Default:** The module likely picks the latest stable version of Calico.
+  * **Default:** `null` (uses the reviewed module default `"v3.32.4"`; set `"latest"` to resolve the upstream GitHub latest release at plan time).
   * **Purpose:** Allows pinning the Calico installation to a specific version.
   * **GitHub 403s Note:** Sometimes, automated scripts fetching "latest" release information from GitHub can hit rate limits or encounter temporary issues. Pinning to a specific version can bypass such problems.
 
@@ -3018,12 +3018,13 @@ controller:
     * `service.annotations`: Similar to Traefik, for configuring the Hetzner LB for the Nginx service.
 
 ```terraform
-  # If you want to use a specific HAProxy helm chart version, set it below; otherwise, leave them as-is for the latest versions.
-  # haproxy_version = ""
+  # If you want to use a specific HAProxy helm chart version, set it below; leave unset for the reviewed module default ("1.54.4"), or set "latest".
+  # haproxy_version = "1.54.4"
 ```
 
 * **`haproxy_version` (String, Optional, specific to `ingress_controller = "haproxy"`):**
-  * Pins the HAProxy Ingress *Helm chart version*.
+  * **Default:** `null` (uses the reviewed module default `"1.54.4"`; set `"latest"` or legacy `"*"` to float).
+  * **Purpose:** Pins the HAProxy Ingress *Helm chart version*.
 
 ```terraform
   # Verified transport peers that MUST send PROXY protocol. Replace placeholders.
@@ -3494,9 +3495,9 @@ Each of these `*_values` variables:
 
 ```terraform
   # Specific ingress controller versions
-  # traefik_version = "30.1.0"
-  # nginx_version = "4.11.3"
-  # haproxy_version = "1.41.0"
+  # traefik_version = "42.4.3"
+  # nginx_version = "4.15.1"
+  # haproxy_version = "1.54.4"
   
   # Custom Traefik values
   # traefik_values = <<-EOT
@@ -3523,7 +3524,7 @@ Each of these `*_values` variables:
 
 * **`traefik_version` / `nginx_version` / `haproxy_version` (String, Optional):**
   * **Purpose:** Pin to specific Helm chart versions for ingress controllers
-  * **Default:** Latest available version
+  * **Default:** `null` (uses reviewed module defaults: `traefik_version` `"42.4.3"`, `nginx_version` `"4.15.1"`, `haproxy_version` `"1.54.4"`; set `"latest"` or legacy `"*"` to float)
   * **Reference:** Check respective GitHub releases pages
 
 * **`traefik_values` / `nginx_values` / `haproxy_values` (String, Optional):**
@@ -3603,7 +3604,7 @@ These variables are part of the current v3 module contract and should be conside
   * **Default:** `rke2_channel = "v1.32"`, `rke2_version = "v1.32.5+rke2r1"`.
   * **Purpose:** Selects the RKE2 install channel or exact RKE2 version.
   * **Considerations:** Exact versions supersede channels. Initial channel bootstrap uses the release snapshot reviewed with the module; later automated upgrades can follow the configured live channel.
-  * **Supported unpinned channels:** `stable`, `latest`, `testing`, `v1.36`, and `v1.37`. Explicitly set `rke2_version = ""` to follow a channel instead of the default exact-version pin.
+  * **Supported unpinned channels:** `stable` (bootstrap snapshot `v1.37.4+rke2r1`), `latest` (bootstrap snapshot `v1.37.4+rke2r1`), `testing`, `v1.36` (bootstrap snapshot `v1.36.8+rke2r1`), and `v1.37` (bootstrap snapshot `v1.37.4+rke2r1`). Explicitly set `rke2_version = ""` to follow a channel instead of the default exact-version pin (`rke2_version` remains `"v1.32.5+rke2r1"` by default for backward compatibility).
   * **Ingress ownership:** On RKE2 v1.36+, kube-hetzner sets `ingress-controller: [none]` in both bootstrap and managed server configuration. This disables the distribution's bundled ingress charts; `ingress_controller` still selects KH's controller. Older pinned server configuration stays unchanged. An explicit `control_planes_custom_config` override remains the operator's responsibility.
   * **Gateway CRD ownership:** For a resolved initial RKE2 v1.37+ version, KH also disables the independent `rke2-gateway-api-crd` chart, including when no KH Gateway provider is enabled. `gateway_api_version` and KH's provider selection remain authoritative. This is based on the initial version, not a running version changed later by automated upgrades. Before changing an existing cluster that already installed the bundled chart, follow the [ownership handover guidance](upgrades.md#rke2-bundled-gateway-api-crds); do not blindly uninstall CRDs or downgrade their schema.
 
@@ -3730,7 +3731,7 @@ These variables are part of the current v3 module contract and should be conside
   * **Existing Clusters:** The patch is applied on the next Kustomization run, but Calico does not rewrite an existing IPPool CIDR automatically. Use a controlled IPPool migration rather than deleting an in-use pool.
 
 * **`cert_manager_version` / `longhorn_version` / `rancher_version` (String, Optional):**
-  * **Default:** `"*"`.
+  * **Default:** `null` (uses reviewed module defaults: `cert_manager_version` `"v1.20.5"`, `longhorn_version` `"v1.12.2"`, `rancher_version` `"2.14.3"`; set `"latest"` or legacy `"*"` to float).
   * **Purpose:** Pins the respective Helm chart version.
 
 * **`cert_manager_helmchart_bootstrap` / `csi_driver_smb_helmchart_bootstrap` / `longhorn_helmchart_bootstrap` / `rancher_helmchart_bootstrap` (Boolean, Optional):**

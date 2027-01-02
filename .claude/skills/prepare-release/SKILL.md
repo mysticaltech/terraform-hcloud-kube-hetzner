@@ -198,7 +198,7 @@ the code and upgrade-plan evidence.
 Update README.md badges if version references changed:
 
 ```markdown
-[![K3s](https://img.shields.io/badge/K3s-v1.36-FFC61C?style=flat-square&logo=k3s)](https://k3s.io)
+[![K3s](https://img.shields.io/badge/K3s-v1.37-FFC61C?style=flat-square&logo=k3s)](https://k3s.io)
 ```
 
 Check `versions.tf` for:
