@@ -3777,6 +3777,7 @@ def assert_agent_drain_on_destroy_contract() -> None:
             "-n longhorn-system patch nodes.longhorn.io agent-a",
             "drain agent-a --ignore-daemonsets --delete-emptydir-data --timeout=300s",
             "delete node agent-a --ignore-not-found=true",
+            "-n kube-system delete secret agent-a.node-password.k3s agent-a.node-password.rke2 --ignore-not-found=true",
         ):
             if expected_call not in calls:
                 fail(label, f"armed drain script missing expected kubectl call {expected_call!r}: {calls!r}")
@@ -4228,6 +4229,377 @@ esac
     )
 
 
+def assert_persistent_volumes_contract() -> None:
+    """Verify opt-in decoupled persistent_volumes slots, safe non-formatting mount/unmount/resize scripts, and zero-diff default (#2299)."""
+
+    label = "persistent_volumes contract"
+    vars_src = VARIABLES_TF.read_text(encoding="utf-8")
+    agents_tf = AGENTS_TF.read_text(encoding="utf-8")
+    contract_tf = (REPO_ROOT / "validation-contract.tf").read_text(encoding="utf-8")
+
+    var_start = vars_src.index('variable "persistent_volumes"')
+    var_end = vars_src.index("\nvariable ", var_start + 1)
+    var_raw = vars_src[var_start:var_end]
+    var_block = normalize_hcl(var_raw)
+    for fragment in (
+        "default={}",
+        "nullable=false",
+        "format=optional(bool,true)",
+        'filesystem=optional(string,"ext4")',
+        "mount_path=optional(string,null)",
+        "longhorn_v2_disk=optional(bool,false)",
+        "delete_protection=optional(bool,true)",
+    ):
+        if fragment not in var_block:
+            fail(label, f"variable persistent_volumes missing {fragment!r}")
+
+    for fragment in (
+        'resource"hcloud_volume""persistent"',
+        'resource"hcloud_volume_attachment""persistent"',
+        'resource"terraform_data""configure_persistent_volume"',
+        'resource"terraform_data""resize_persistent_volume"',
+        "hcloud_volume_attachment.persistent",
+        "terraform_data.configure_persistent_volume",
+        "terraform_data.resize_persistent_volume",
+        "formatted_persistent_volume_slots_by_agent",
+    ):
+        if fragment not in normalize_hcl(agents_tf):
+            fail(label, f"agents.tf missing {fragment!r}")
+
+    # Verify hcloud_volume.persistent never sets inline server_id (would destroy volume on server replacement)
+    pv_res_start = agents_tf.index('resource "hcloud_volume" "persistent"')
+    pv_res_end = agents_tf.index('resource "hcloud_volume_attachment" "persistent"', pv_res_start)
+    if "server_id" in agents_tf[pv_res_start:pv_res_end]:
+        fail(label, "hcloud_volume.persistent must not set inline server_id")
+
+    for fragment in (
+        "persistent_volumes[*].attach_to must resolve unambiguously",
+        "Hetzner Cloud Volumes can only attach to servers in the exact same location",
+        "Duplicate mount_path detected on an agent node combining persistent_volumes",
+        "persistent_volumes[*].longhorn_v2_disk = true requires",
+        "Hetzner Cloud servers support at most 16 attached volumes",
+    ):
+        if fragment not in contract_tf:
+            fail(label, f"validation-contract.tf missing precondition message {fragment!r}")
+
+    # Validate bash syntax + safety invariants on mount, resize, and unmount scripts
+    mount_body = extract_heredoc("persistent_volume_mount_script_body").replace("$$", "$")
+    resize_body = extract_heredoc("persistent_volume_resize_script_body").replace("$$", "$")
+    unmount_body = extract_heredoc("persistent_volume_unmount_script_body").replace("$$", "$")
+    bash_syntax_check(label, mount_body)
+    bash_syntax_check(label, resize_body)
+    bash_syntax_check(label, unmount_body)
+    # Verify configure_persistent_volume fails closed before detach (never skips busy unmount via on_failure = continue or umount -l)
+    cfg_pv_start = agents_tf.index('resource "terraform_data" "configure_persistent_volume"')
+    cfg_pv_end = agents_tf.index('resource "terraform_data" "resize_persistent_volume"', cfg_pv_start)
+    if "on_failure=continue" in normalize_hcl(agents_tf[cfg_pv_start:cfg_pv_end]):
+        fail(label, "configure_persistent_volume must fail closed on busy unmount (must not set on_failure = continue)")
+    if "umount -l" in unmount_body or "umount --lazy" in unmount_body:
+        fail(label, "persistent_volume_unmount_script_body must require a clean unmount (no lazy umount)")
+
+    for forbidden in ("mkfs", "wipefs"):
+        if forbidden in mount_body or forbidden in resize_body or forbidden in unmount_body:
+            fail(label, f"persistent volume scripts must never format/wipe data ({forbidden!r})")
+
+    # Mocked execution test: mount refuses mismatched fstype, refuses missing UUID, succeeds on matching ext4,
+    # and unmount strips only matching UUID/device without harming an unrelated volume mounted at the same path.
+    with tempfile.TemporaryDirectory(prefix="kh-pv-sim-") as directory:
+        sim_dir = Path(directory)
+        bin_dir = sim_dir / "bin"
+        bin_dir.mkdir()
+        fake_dev = sim_dir / "fake-dev"
+        fake_dev.write_text("", encoding="utf-8")
+        fake_mount = sim_dir / "var-longhorn"
+        fake_fstab = sim_dir / "fstab"
+        fake_fstab.write_text("# initial fstab\nUUID=9999-other /var/other ext4 discard,nofail,defaults 0 0\n", encoding="utf-8")
+        blkid_type = sim_dir / "blkid_type"
+        blkid_uuid = sim_dir / "blkid_uuid"
+        log_file = sim_dir / "calls.log"
+        for tool, body in (
+            ("systemctl", "#!/bin/sh\nexit 0\n"),
+            ("sleep", "#!/bin/sh\nexit 0\n"),
+            ("udevadm", "#!/bin/sh\nexit 0\n"),
+            ("flock", "#!/bin/sh\nexit 0\n"),
+            ("sync", f"#!/bin/sh\necho sync >> {log_file}\nexit 0\n"),
+            (
+                "blkid",
+                f"#!/bin/sh\ncase \"$*\" in *-s\\ TYPE*) cat {blkid_type};; *) cat {blkid_uuid};; esac\n",
+            ),
+            ("findmnt", "#!/bin/sh\nexit 1\n"),
+            ("mountpoint", "#!/bin/sh\nexit 1\n"),
+            ("mount", f"#!/bin/sh\necho \"mount $*\" >> {log_file}\nexit 0\n"),
+            ("resize2fs", f"#!/bin/sh\necho \"resize2fs $*\" >> {log_file}\nexit 0\n"),
+            ("xfs_growfs", f"#!/bin/sh\necho \"xfs_growfs $*\" >> {log_file}\nexit 0\n"),
+            ("umount", f"#!/bin/sh\necho \"umount $*\" >> {log_file}\nexit 0\n"),
+        ):
+            p = bin_dir / tool
+            p.write_text(body, encoding="utf-8")
+            p.chmod(0o755)
+        patched_mount = (
+            mount_body.replace('[ -b "$DEVICE" ]', '[ -e "$DEVICE" ]')
+            .replace("/etc/fstab", str(fake_fstab))
+        )
+        sim_env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "KH_FSTAB_LOCK": str(sim_dir / "fstab.lock")}
+        # 1) Mismatched filesystem rejected
+        blkid_type.write_text("xfs\n", encoding="utf-8")
+        blkid_uuid.write_text("1111-2222\n", encoding="utf-8")
+        bad_fs = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"DEVICE='{fake_dev}'; MOUNT_PATH='{fake_mount}'; FSTYPE='ext4'\n{patched_mount}"],
+            env=sim_env,
+            text=True,
+            capture_output=True,
+        )
+        if bad_fs.returncode == 0 or "does not match configured filesystem" not in bad_fs.stderr:
+            fail(label, f"mount script failed to reject mismatched fstype: {bad_fs.stdout}{bad_fs.stderr}")
+        # 2) Matching ext4 mounts, grows, and writes UUID to fstab (preserving unrelated entries)
+        blkid_type.write_text("ext4\n", encoding="utf-8")
+        ok_fs = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"DEVICE='{fake_dev}'; MOUNT_PATH='{fake_mount}'; FSTYPE='ext4'\n{patched_mount}"],
+            env=sim_env,
+            text=True,
+            capture_output=True,
+        )
+        if ok_fs.returncode != 0:
+            fail(label, f"mount script failed on valid ext4: {ok_fs.stdout}{ok_fs.stderr}")
+        fstab_txt = fake_fstab.read_text(encoding="utf-8")
+        if f"UUID=1111-2222 {fake_mount} ext4 discard,nofail,defaults 0 0" not in fstab_txt or "UUID=9999-other" not in fstab_txt:
+            fail(label, f"mount script fstab unexpected: {fstab_txt!r}")
+        # 3) Unmount removes matching UUID and preserves unrelated UUID at the same mount_path
+        fake_fstab.write_text(
+            f"# initial fstab\nUUID=1111-2222 {fake_mount} ext4 discard,nofail,defaults 0 0\nUUID=3333-replacement {fake_mount} ext4 discard,nofail,defaults 0 0\n",
+            encoding="utf-8",
+        )
+        patched_unmount = (
+            unmount_body.replace('[ -b "$DEVICE" ]', '[ -e "$DEVICE" ]')
+            .replace("/etc/fstab", str(fake_fstab))
+        )
+        ok_umount = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"DEVICE='{fake_dev}'; MOUNT_PATH='{fake_mount}'\n{patched_unmount}"],
+            env=sim_env,
+            text=True,
+            capture_output=True,
+        )
+        if ok_umount.returncode != 0:
+            fail(label, f"unmount script failed: {ok_umount.stdout}{ok_umount.stderr}")
+        post_fstab = fake_fstab.read_text(encoding="utf-8")
+        if "1111-2222" in post_fstab or "UUID=3333-replacement" not in post_fstab:
+            fail(label, f"unmount script did not preserve unrelated UUID at same path: {post_fstab!r}")
+        # 4) Busy mount fails closed and leaves /etc/fstab untouched
+        fake_fstab.write_text(
+            f"# initial fstab\nUUID=1111-2222 {fake_mount} ext4 discard,nofail,defaults 0 0\n",
+            encoding="utf-8",
+        )
+        (bin_dir / "mountpoint").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "findmnt").write_text(f"#!/bin/sh\necho '{fake_dev}'\n", encoding="utf-8")
+        (bin_dir / "umount").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        busy_umount = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"DEVICE='{fake_dev}'; MOUNT_PATH='{fake_mount}'\n{patched_unmount}"],
+            env=sim_env,
+            text=True,
+            capture_output=True,
+        )
+        if busy_umount.returncode == 0 or "still busy" not in busy_umount.stderr:
+            fail(label, f"unmount script must fail closed on busy mount: {busy_umount.stdout}{busy_umount.stderr}")
+        if "UUID=1111-2222" not in fake_fstab.read_text(encoding="utf-8"):
+            fail(label, "unmount script must keep /etc/fstab intact when unmount fails closed")
+
+    # Stateful provider-free Terraform check: variable negatives + real agents.tf & validation-contract.tf
+    # detached/unresolved/collision/overlap evaluation + move/detach/online-resize graph checks!
+    agents_pv_locals = agents_tf[
+        agents_tf.index("  persistent_volume_candidate_agent_keys = {"):
+        agents_tf.index("  persistent_volume_configure_input_by_slot = {")
+    ]
+    agents_v2_local = agents_tf[
+        agents_tf.index("  longhorn_v2_block_disks = merge("):
+        agents_tf.index("\n}\n\nresource \"terraform_data\" \"agent_config\"")
+    ]
+    pv_preconditions = contract_tf[
+        contract_tf.index("    precondition {\n      condition = alltrue([\n        for slot_key, vol in var.persistent_volumes :\n        length(coalesce("):
+        contract_tf.index("\n  }\n}\n\n# Guard: every rendered/merged Helm values")
+    ]
+
+    with tempfile.TemporaryDirectory(prefix="kh-pv-state-") as directory:
+        state_dir = Path(directory)
+        (state_dir / "main.tf").write_text(
+            f"""
+variable "cluster_name" {{
+  type    = string
+  default = "k3s"
+}}
+variable "enable_longhorn" {{
+  type    = bool
+  default = false
+}}
+variable "longhorn_data_engine" {{
+  type    = string
+  default = "v1"
+}}
+variable "agent_keys" {{
+  type    = set(string)
+  default = ["0-0-storage", "0-1-storage"]
+}}
+
+{var_raw}
+
+locals {{
+  longhorn_v2_enabled = var.longhorn_data_engine != "v1"
+  control_plane_nodes = {{}}
+  attached_agent_volumes = {{}}
+  attached_control_plane_volumes = {{}}
+  agent_nodes = {{
+    for k in var.agent_keys : k => {{
+      nodepool_name        = "storage"
+      index                = tonumber(split("-", k)[1])
+      location             = "fsn1"
+      longhorn_volume_size = 0
+      longhorn_mount_path  = "/var/longhorn"
+      disable_longhorn_v2  = false
+      attached_volumes     = []
+    }}
+  }}
+{agents_pv_locals}
+{agents_v2_local}
+}}
+
+resource "terraform_data" "validation_contract" {{
+  input = true
+  lifecycle {{
+{pv_preconditions}
+  }}
+}}
+
+resource "terraform_data" "agent" {{
+  for_each = var.agent_keys
+  input    = each.key
+}}
+
+resource "terraform_data" "pv" {{
+  for_each = var.persistent_volumes
+  input    = {{ size = each.value.size, location = each.value.location }}
+}}
+
+resource "terraform_data" "pv_attachment" {{
+  for_each = local.persistent_volume_target_agent_key
+  triggers_replace = {{
+    volume_id = terraform_data.pv[each.key].id
+    server_id = terraform_data.agent[each.value].id
+  }}
+}}
+
+resource "terraform_data" "pv_configure" {{
+  for_each = local.formatted_attached_persistent_volumes
+  triggers_replace = {{
+    agent_id      = terraform_data.agent[local.persistent_volume_target_agent_key[each.key]].id
+    volume_id     = terraform_data.pv[each.key].id
+    attachment_id = terraform_data.pv_attachment[each.key].id
+    mount_path    = local.persistent_volume_mount_path[each.key]
+    filesystem    = each.value.filesystem
+  }}
+}}
+
+resource "terraform_data" "pv_resize" {{
+  for_each = local.formatted_attached_persistent_volumes
+  triggers_replace = {{
+    agent_id    = terraform_data.agent[local.persistent_volume_target_agent_key[each.key]].id
+    volume_id   = terraform_data.pv[each.key].id
+    volume_size = each.value.size
+    mount_path  = local.persistent_volume_mount_path[each.key]
+    filesystem  = each.value.filesystem
+  }}
+}}
+""",
+            encoding="utf-8",
+        )
+        tf_env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "TMPDIR"}}
+        tf_env.update(TF_CLI_CONFIG_FILE="/dev/null", TF_IN_AUTOMATION="1")
+
+        def run_tf(*args: str) -> subprocess.CompletedProcess[str]:
+            res = subprocess.run(["terraform", *args], cwd=state_dir, env=tf_env, text=True, capture_output=True)
+            if res.returncode != 0:
+                fail(label, f"terraform {' '.join(args)} failed: {res.stdout}{res.stderr}")
+            return res
+
+        def plan_actions(*extra: str) -> dict[str, list[str]]:
+            plan_file = state_dir / "plan.out"
+            run_tf("plan", "-input=false", "-no-color", f"-out={plan_file}", *extra)
+            shown = run_tf("show", "-json", str(plan_file))
+            data = json.loads(shown.stdout)
+            return {rc["address"]: rc["change"]["actions"] for rc in data.get("resource_changes", [])}
+
+        run_tf("init", "-input=false", "-no-color")
+        default_actions = plan_actions()
+        if any("pv" in addr for addr in default_actions):
+            fail(label, f"default empty persistent_volumes created unexpected resources: {default_actions!r}")
+
+        # Negative tests against BOTH variables.tf AND real validation-contract.tf preconditions
+        for bad_var, expected_msg in (
+            ('persistent_volumes={"Bad_Slot"={size=20,location="fsn1"}}', "lowercase DNS-safe slot name"),
+            ('persistent_volumes={"s0"={size=null,location="fsn1"}}', "integer size between 10 and 10240"),
+            ('persistent_volumes={"s0"={size=5,location="fsn1"}}', "integer size between 10 and 10240"),
+            ('persistent_volumes={"s0"={size=20.5,location="fsn1"}}', "integer size between 10 and 10240"),
+            ('persistent_volumes={"s0"={size=20,location="mars1"}}', "supported Hetzner Cloud location"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool=null,node_index="0"}}}', "non-negative integer string"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool="storage",node_index="abc"}}}', "non-negative integer string"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",format=true,longhorn_v2_disk=true}}', "longhorn_v2_disk = false"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",format=false,mount_path="/var/longhorn"}}', "must omit mount_path"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",format=true,mount_path="/etc/bad"}}', "safe absolute path under /var"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",name="bad name/1"}}', "1 to 64 characters starting with an alphanumeric"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",name="dup"},"s1"={size=20,location="fsn1",name="dup"}}', "must be unique across all slots"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1"},"other"={size=20,location="fsn1",name="k3s-pv-s0"}}', "Effective persistent_volumes names"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool="missing",node_index="0"}}}', "must resolve unambiguously to an existing static agent"),
+            ('persistent_volumes={"s0"={size=20,location="nbg1",attach_to={nodepool="storage",node_index="0"}}}', "exact same location"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool="storage",node_index="0"},mount_path="/var/longhorn"},"s1"={size=20,location="fsn1",attach_to={nodepool="storage",node_index="0"},mount_path="/var/longhorn/sub"}}', "Overlapping nested mount_path prefixes"),
+            ('persistent_volumes={"s0"={size=20,location="fsn1",format=false,longhorn_v2_disk=true}}', "longhorn_v2_disk = true requires"),
+        ):
+            bad = subprocess.run(
+                ["terraform", "plan", "-input=false", "-no-color", f"-var={bad_var}"],
+                cwd=state_dir,
+                env=tf_env,
+                text=True,
+                capture_output=True,
+            )
+            norm = " ".join((bad.stdout + bad.stderr).split())
+            if bad.returncode == 0 or expected_msg not in norm:
+                fail(label, f"persistent_volumes validation failed to reject {bad_var}: {norm}")
+
+        # Verify detached (attach_to = null) passes cleanly with REAL agents.tf + validation-contract.tf (regression guard for P0-1/P0-2!)
+        pv_detached = 'persistent_volumes={"s0"={size=20,location="fsn1",attach_to=null}}'
+        detached_init_actions = plan_actions(f"-var={pv_detached}")
+        if detached_init_actions.get('terraform_data.pv["s0"]') != ["create"]:
+            fail(label, f"detached persistent volume failed to plan cleanly: {detached_init_actions!r}")
+
+        # Apply attached to node 0, then move to node 1: pv must stay no-op!
+        pv_node0 = 'persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool="storage",node_index="0"}}}'
+        pv_node1 = 'persistent_volumes={"s0"={size=20,location="fsn1",attach_to={nodepool="storage",node_index="1"}}}'
+        pv_grown = 'persistent_volumes={"s0"={size=40,location="fsn1",attach_to={nodepool="storage",node_index="0"}}}'
+        run_tf("apply", "-auto-approve", "-input=false", "-no-color", f"-var={pv_node0}")
+
+        move_actions = plan_actions(f"-var={pv_node1}")
+        if move_actions.get('terraform_data.pv["s0"]') != ["no-op"]:
+            fail(label, f"moving persistent volume across servers must not touch underlying volume: {move_actions!r}")
+        if move_actions.get('terraform_data.pv_attachment["s0"]') != ["delete", "create"]:
+            fail(label, f"moving persistent volume must replace attachment: {move_actions!r}")
+
+        # Growing size must NOT replace pv_configure (no unmount!), only pv_resize!
+        grow_actions = plan_actions(f"-var={pv_grown}")
+        if grow_actions.get('terraform_data.pv_configure["s0"]') != ["no-op"]:
+            fail(label, f"online volume growth must not replace configure_persistent_volume (no unmount!): {grow_actions!r}")
+        if grow_actions.get('terraform_data.pv_resize["s0"]') != ["delete", "create"]:
+            fail(label, f"online volume growth must trigger resize_persistent_volume: {grow_actions!r}")
+
+        # Detaching (attach_to = null) deletes attachment & configure, keeps pv untouched!
+        detach_actions = plan_actions(f"-var={pv_detached}")
+        if detach_actions.get('terraform_data.pv["s0"]') != ["no-op"]:
+            fail(label, f"detaching persistent volume must keep underlying volume intact: {detach_actions!r}")
+        if detach_actions.get('terraform_data.pv_attachment["s0"]') != ["delete"]:
+            fail(label, f"detaching persistent volume must delete attachment: {detach_actions!r}")
+
+    print_pass(
+        label,
+        "zero-diff empty default, real-module detached/unresolved/overlap contract checks, flock-locked non-formatting mount/unmount, move/detach preservation, and no-unmount online resize verified",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -4296,6 +4668,7 @@ def main() -> int:
         assert_agent_drain_on_destroy_contract()
         assert_leap_immutable_contract(scratch)
         assert_longhorn_v2_data_engine_contract(scratch)
+        assert_persistent_volumes_contract()
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1

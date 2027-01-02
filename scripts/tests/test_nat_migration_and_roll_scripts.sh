@@ -18,6 +18,8 @@ export KH_TEST_POST_IPV4_FILE="$TMP_BASE/logs/post_ipv4"
 export KH_TEST_KEEP_IPV4_FILE="$TMP_BASE/logs/keep_ipv4"
 export KH_TEST_KUBECTL_FAIL_ONCE_FILE="$TMP_BASE/logs/kctl_fail_once"
 export KH_TEST_EXTRA_PLAN_SERVER_FILE="$TMP_BASE/logs/extra_plan_server"
+export KH_TEST_DELETE_PV_PLAN_FILE="$TMP_BASE/logs/delete_pv_plan"
+export KH_TEST_UNSELECTED_PV_ATT_FILE="$TMP_BASE/logs/unselected_pv_att"
 
 # Mock terraform
 cat > "$TMP_BASE/bin/terraform" <<'EOF'
@@ -102,6 +104,24 @@ resource "hcloud_server" "server" {
 }
 SHOW
             ;;
+          *hcloud_volume_attachment.persistent\[\"storage-0\"\]*)
+            cat <<'SHOW'
+resource "hcloud_volume_attachment" "persistent" {
+    id        = "9001"
+    server_id = 2001
+    volume_id = 9001
+}
+SHOW
+            ;;
+          *hcloud_volume_attachment.persistent\[\"storage-1\"\]*)
+            cat <<'SHOW'
+resource "hcloud_volume_attachment" "persistent" {
+    id        = "9002"
+    server_id = 2002
+    volume_id = 9002
+}
+SHOW
+            ;;
           *1-0-gpu-agent*)
             cat <<SHOW
 resource "hcloud_server" "server" {
@@ -132,7 +152,15 @@ SHOW
     exit 0
     ;;
   show)
-    if [ -f "$KH_TEST_EXTRA_PLAN_SERVER_FILE" ]; then
+    if [ -f "$KH_TEST_DELETE_PV_PLAN_FILE" ]; then
+      cat <<'JSON'
+{"resource_changes":[{"address":"module.kube-hetzner.module.agents[\"0-0-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["delete","create"]}},{"address":"module.kube-hetzner.hcloud_volume.persistent[\"storage-0\"]","type":"hcloud_volume","name":"persistent","change":{"actions":["delete"]}}]}
+JSON
+    elif [ -f "$KH_TEST_UNSELECTED_PV_ATT_FILE" ]; then
+      cat <<'JSON'
+{"resource_changes":[{"address":"module.kube-hetzner.module.agents[\"0-0-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["delete","create"]}},{"address":"module.kube-hetzner.hcloud_volume_attachment.persistent[\"storage-1\"]","type":"hcloud_volume_attachment","name":"persistent","change":{"actions":["delete","create"]}}]}
+JSON
+    elif [ -f "$KH_TEST_EXTRA_PLAN_SERVER_FILE" ]; then
       cat <<'JSON'
 {"resource_changes":[{"address":"module.kube-hetzner.module.agents[\"0-0-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["delete","create"]}},{"address":"module.kube-hetzner.module.agents[\"0-1-agent\"].hcloud_server.server","type":"hcloud_server","change":{"actions":["update"]}}]}
 JSON
@@ -198,6 +226,9 @@ case "${args[0]:-}" in
       cat "$KH_TEST_LONGHORN_REPLICAS_FILE" 2>/dev/null || true
       exit 0
     fi
+    if [ "${args[2]:-}" = "delete" ]; then
+      exit 0
+    fi
     ;;
   cordon|drain|uncordon|delete|label)
     exit 0
@@ -236,6 +267,14 @@ module.kube-hetzner.terraform_data.agent_config["0-0-agent"]
 module.kube-hetzner.terraform_data.agents["0-0-agent"]
 module.kube-hetzner.hcloud_volume.attached_agent_volume["0-0-agent-0"]
 module.kube-hetzner.terraform_data.configure_attached_agent_volume["0-0-agent-0"]
+module.kube-hetzner.hcloud_volume.persistent["storage-0"]
+module.kube-hetzner.hcloud_volume_attachment.persistent["storage-0"]
+module.kube-hetzner.terraform_data.configure_persistent_volume["storage-0"]
+module.kube-hetzner.terraform_data.resize_persistent_volume["storage-0"]
+module.kube-hetzner.hcloud_volume.persistent["storage-1"]
+module.kube-hetzner.hcloud_volume_attachment.persistent["storage-1"]
+module.kube-hetzner.terraform_data.configure_persistent_volume["storage-1"]
+module.kube-hetzner.terraform_data.resize_persistent_volume["storage-1"]
 module.kube-hetzner.hcloud_floating_ip_assignment.agents["0-0-agent"]
 module.kube-hetzner.terraform_data.configure_floating_ip["0-0-agent"]
 module.kube-hetzner.terraform_data.agent_drain_on_destroy["0-0-agent"]
@@ -310,15 +349,23 @@ echo "=== Test 5: roll-node.sh --replace full module + attached volumes + floati
 : > "$LOG_FILE"
 /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --replace --execute >/dev/null
 grep -Fq 'kubectl delete node k3s-agent-bbb --ignore-not-found=true' "$LOG_FILE"
+grep -Fq 'kubectl -n kube-system delete secret k3s-agent-bbb.node-password.k3s k3s-agent-bbb.node-password.rke2 --ignore-not-found=true' "$LOG_FILE"
 grep -Fq -- '-replace=module.kube-hetzner.module.agents["0-0-agent"].hcloud_server.server' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.module.agents["0-0-agent"]' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.hcloud_volume.attached_agent_volume["0-0-agent-0"]' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.terraform_data.configure_attached_agent_volume["0-0-agent-0"]' "$LOG_FILE"
+# Must target attachment/mount/resize for the replaced agent's persistent volume ONLY, NEVER hcloud_volume.persistent or another agent's slot!
+grep -Fq -- '-target=module.kube-hetzner.hcloud_volume_attachment.persistent["storage-0"]' "$LOG_FILE"
+grep -Fq -- '-target=module.kube-hetzner.terraform_data.configure_persistent_volume["storage-0"]' "$LOG_FILE"
+grep -Fq -- '-target=module.kube-hetzner.terraform_data.resize_persistent_volume["storage-0"]' "$LOG_FILE"
+! grep -Fq -- 'hcloud_volume.persistent["storage-0"]' "$LOG_FILE"
+! grep -Fq -- 'storage-1' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.hcloud_floating_ip_assignment.agents["0-0-agent"]' "$LOG_FILE"
 grep -Fq -- '-target=module.kube-hetzner.terraform_data.configure_floating_ip["0-0-agent"]' "$LOG_FILE"
 # Must NOT target agent_drain_on_destroy directly (its depends_on pulls all of module.agents)
 ! grep -Fq -- '-target=module.kube-hetzner.terraform_data.agent_drain_on_destroy["0-0-agent"]' "$LOG_FILE"
-# Same node name returned (append_random_suffix=false case): Longhorn scheduling must be re-enabled!
+# Same node name returned (append_random_suffix=false case): evictionRequested cleared before apply & Longhorn scheduling re-enabled after!
+grep -Fq 'kubectl -n longhorn-system patch nodes.longhorn.io k3s-agent-bbb --type=merge -p {"spec":{"evictionRequested":false}}' "$LOG_FILE"
 grep -Fq 'kubectl -n longhorn-system patch nodes.longhorn.io k3s-agent-bbb --type=merge -p {"spec":{"allowScheduling":true,"evictionRequested":false}}' "$LOG_FILE"
 
 # Unselected server mutation guard: must abort BEFORE cordoning/draining/applying!
@@ -331,6 +378,28 @@ fi
 ! grep -Fq 'kubectl cordon' "$LOG_FILE"
 ! grep -Fq 'terraform apply' "$LOG_FILE"
 rm -f "$KH_TEST_EXTRA_PLAN_SERVER_FILE"
+
+# Persistent volume destruction guard: must abort BEFORE cordoning/draining/applying!
+: > "$LOG_FILE"
+touch "$KH_TEST_DELETE_PV_PLAN_FILE"
+if /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --replace --execute >/dev/null 2>&1; then
+  echo "ERROR: roll-node.sh must refuse a plan that destroys hcloud_volume.persistent!" >&2
+  exit 1
+fi
+! grep -Fq 'kubectl cordon' "$LOG_FILE"
+! grep -Fq 'terraform apply' "$LOG_FILE"
+rm -f "$KH_TEST_DELETE_PV_PLAN_FILE"
+
+# Unselected persistent volume attachment guard: must abort BEFORE cordoning/draining/applying!
+: > "$LOG_FILE"
+touch "$KH_TEST_UNSELECTED_PV_ATT_FILE"
+if /bin/bash "$REPO_ROOT/scripts/roll-node.sh" --node k3s-agent-bbb --replace --execute >/dev/null 2>&1; then
+  echo "ERROR: roll-node.sh must refuse a plan that mutates unselected hcloud_volume_attachment.persistent!" >&2
+  exit 1
+fi
+! grep -Fq 'kubectl cordon' "$LOG_FILE"
+! grep -Fq 'terraform apply' "$LOG_FILE"
+rm -f "$KH_TEST_UNSELECTED_PV_ATT_FILE"
 
 echo "=== Test 6: roll-node.sh --replace CP quorum & RKE2 CP0 split-brain guards ==="
 # 2-CP cluster must refuse --replace

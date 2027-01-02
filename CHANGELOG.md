@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **Zero breaking changes / zero diff on default clusters**: Existing clusters with default `persistent_volumes = {}` and `agent_drain_on_destroy = null` see zero diff and zero Hetzner server or volume changes. Existing clusters that opted into `agent_drain_on_destroy != null` see a safe in-place `input` update on `terraform_data.agent_drain_on_destroy` (no replacement, no drain triggered) to pick up the node-password secret cleanup and FD hygiene.
+- **Same-name node-password secret cleanup**: When `agent_drain_on_destroy` is armed with `delete_node = true`, and during `scripts/roll-node.sh --replace`, kube-hetzner now also deletes stale `<node>.node-password.k3s` and `<node>.node-password.rke2` Secrets in `kube-system` alongside the Node object so same-name replacement nodes (`append_random_suffix = false`) rejoin cleanly.
+- **Longhorn V2 SPDK raw persistent volumes**: Before moving (`attach_to` change) or detaching (`attach_to = null`) a raw V2 `persistent_volumes` slot (`format = false`, `longhorn_v2_disk = true`), evict replicas and remove the `kh-v2-<volume_id>` disk entry from the old `nodes.longhorn.io` CR so SPDK releases the raw block device cleanly. When using `scripts/roll-node.sh --replace` on a Longhorn V2 cluster, pass `--final-apply` (or run a final `terraform apply`) so `configure_longhorn_v2_disk` converges once scheduling is re-enabled.
+
+### 🚀 New Features
+
+- **Opt-In Decoupled Persistent Storage Volume Slots (`persistent_volumes`)** — Resolves the remaining storage-decoupling half of [#2299](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2299) (thanks `@clemlesne`!) with zero breaking changes on existing v3 clusters: declare standalone location-scoped `hcloud_volume.persistent` slots (default `delete_protection = true`) attached dynamically via `hcloud_volume_attachment.persistent` to any static agent (`{ nodepool, node_index }`) or detached (`attach_to = null`) without deleting data. Formatted `ext4`/`xfs` slots mount by verified existing filesystem UUID before `k3s-agent`/`rke2-agent` starts (never reformatting on re-attach), grow online without unmounting (`terraform_data.resize_persistent_volume`, with virtio-scsi rescan), serialize `/etc/fstab` edits with `flock`, and cleanly flush/unmount/clean `/etc/fstab` before detach. Raw slots (`format = false`, `longhorn_v2_disk = true`) register automatically as Longhorn V2 SPDK block disks. Includes `output.persistent_volumes` and plan-time location, unique effective volume name, mount-path collision/prefix overlap, V2, and 16-volume-per-server contract guards.
+- **Same-Name Node Rejoin & Persistent-Volume-Aware `scripts/roll-node.sh --replace`** — `agent_drain_on_destroy` (when `delete_node = true`) and `scripts/roll-node.sh --replace` now remove stale `<node>.node-password.k3s` and `<node>.node-password.rke2` Secrets in `kube-system` alongside the Node object so replacement nodes using `append_random_suffix = false` rejoin cleanly under the same node name. `scripts/roll-node.sh --replace` automatically targets attached `hcloud_volume_attachment.persistent`, mount, and resize resources for the replaced agent, clears `evictionRequested` on the empty Longhorn node CR before same-name rejoin, refreshes state between rolled nodes, and refuses any plan that would destroy `hcloud_volume.persistent` or mutate unselected `hcloud_server` / `hcloud_volume_attachment.persistent` resources.
+
+### 📚 Documentation
+
+- Documented decoupled `persistent_volumes`, cross-node/cross-architecture storage moves, and same-name replacement in `docs/operations.md`, `docs/llms.md`, `kube.tf.example`, and `.claude/skills/kh-assistant/SKILL.md`.
+
 ## [3.6.0] - 2027-01-02
 
 ### ⚠️ Upgrade Notes

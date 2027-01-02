@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.6.0"
+  # version = "3.7.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.6.0"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.7.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.6.0"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.7.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -670,9 +670,9 @@ The example shows three control plane nodepools, each with one node, in differen
     * `timeout_seconds` (Optional, default: `300`): Integer between `30` and `3600` governing Longhorn replica eviction wait and `kubectl drain` timeout.
     * `evict_longhorn` (Optional, default: `true`): When Longhorn is present in `longhorn_namespace`, disables scheduling and requests replica eviction before draining.
     * `delete_node` (Optional, default: `true`): Deletes the Kubernetes Node object after drain completes.
-  * **Behavior:** When set with `enabled = true`, destroying or replacing a static agent node (or its attached Longhorn/extra Hetzner volumes) runs `terraform_data.agent_drain_on_destroy` on the first control plane before Terraform deletes the server or volumes. It acquires an exclusive `flock` lock (`/run/kh-agent-drain.lock`), verifies API `/readyz`, cordons the node, optionally evicts Longhorn replicas, runs a PodDisruptionBudget-respecting `kubectl drain` (no `--force`, fails closed), and optionally deletes the Node object.
+  * **Behavior:** When set with `enabled = true`, destroying or replacing a static agent node (or its attached Longhorn/extra Hetzner volumes or `persistent_volumes` attachments) runs `terraform_data.agent_drain_on_destroy` on the first control plane before Terraform deletes the server, attachment, or volumes. It acquires an exclusive `flock` lock (`/run/kh-agent-drain.lock`), verifies API `/readyz`, cordons the node, optionally evicts Longhorn replicas, runs a PodDisruptionBudget-respecting `kubectl drain` (no `--force`, fails closed), and when `delete_node = true`, deletes both the Kubernetes Node object and any stale `<node>.node-password.k3s` / `<node>.node-password.rke2` Secrets in `kube-system` so same-name replacement nodes (`append_random_suffix = false`) rejoin cleanly.
   * **Safe Disarm Workflow:** Before a full cluster destroy or before removing the `agent_drain_on_destroy` block while the first control plane is SSH-reachable, first apply with `agent_drain_on_destroy = { enabled = false }` (in-place input update, zero drain), then destroy or set back to `null`. If SSH to the first control plane is completely unreachable, remove the drain guard instances with `terraform state rm`.
-  * **Serial Resizes & Replacements:** For one-node-at-a-time in-place `server_type` resizes or serial immutable replacements (`--replace`) without parallel disruption, use `scripts/roll-node.sh` (see [Day-2 Operations](operations.md#serial-one-node-at-a-time-resize-or-replacement-scriptsroll-nodesh)).
+  * **Serial Resizes & Replacements:** For one-node-at-a-time in-place `server_type` resizes or serial immutable replacements (`--replace`) without parallel disruption, use `scripts/roll-node.sh` (see [Day-2 Operations](operations.md#serial-one-node-at-a-time-resize-or-replacement-scriptsroll-nodesh)). With `--replace`, `scripts/roll-node.sh` also removes stale `<node>.node-password.k3s` / `.rke2` Secrets, targets attached `hcloud_volume_attachment.persistent` + mount/resize resources, and refuses any plan that would destroy `hcloud_volume.persistent` or mutate unselected attachments (pass `--final-apply` or run a final `terraform apply` on Longhorn V2 clusters so `configure_longhorn_v2_disk` converges once scheduling is re-enabled).
 
 ---
 
@@ -1213,6 +1213,55 @@ The example shows three control plane nodepools, each with one node, in differen
 ```
 
 * **Reiteration of `longhorn_volume_size`:** This just re-emphasizes the agent nodepool attribute `longhorn_volume_size` for using Hetzner Volumes with Longhorn, as discussed in the `agent_nodepools` section.
+
+```terraform
+  # Standalone Hetzner Cloud Volumes decoupled from server lifecycle (#2299, default: {}).
+  # persistent_volumes = {
+  #   "longhorn-data-0" = {
+  #     size              = 50
+  #     location          = "nbg1"
+  #     attach_to         = { nodepool = "storage", node_index = "0" }
+  #     format            = true
+  #     filesystem        = "ext4"
+  #     mount_path        = "/var/longhorn"
+  #     delete_protection = true
+  #   }
+  #   "longhorn-v2-0" = {
+  #     size              = 50
+  #     location          = "nbg1"
+  #     attach_to         = { nodepool = "storage", node_index = "0" }
+  #     format            = false
+  #     longhorn_v2_disk  = true
+  #     delete_protection = true
+  #   }
+  # }
+```
+
+* **`persistent_volumes` (Map of Objects, Optional):**
+  * **Default:** `{}` (`nullable = false`; creates zero extra resources and produces zero diff on existing clusters).
+  * **Purpose:** Declares standalone location-scoped Hetzner Cloud Volumes (`hcloud_volume.persistent`) decoupled from server lifecycles so storage survives agent replacement, nodepool retirement, cross-architecture migration, or temporary detachment. Attachments are managed separately via `hcloud_volume_attachment.persistent` (`automount = false`).
+  * **Slot Keys:** Each map key is a stable DNS-safe storage slot name matching `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` (up to 40 characters).
+  * **Object Attributes:**
+    * `size` (Number, Required): Integer volume size in GB between `10` and `10240`.
+    * `location` (String, Required): Supported Hetzner Cloud location (`"fsn1"`, `"hel1"`, `"nbg1"`, `"ash"`, `"hil"`, `"sin"`). Must match the target agent's `location` when attached.
+    * `attach_to` (Object, Optional, default `null`): `{ nodepool = string, node_index = string }` (non-empty `nodepool`, non-negative integer string `node_index`, e.g. `"0"`). Must resolve unambiguously to an existing static agent node. Set `null` to detach safely without deleting the volume.
+    * `format` (Boolean, Optional, default `true`): `true` for a formatted filesystem mounted by UUID; `false` for a raw unformatted block device.
+    * `filesystem` (String, Optional, default `"ext4"`): `"ext4"` or `"xfs"` when `format = true`.
+    * `mount_path` (String, Optional, default `null`): When `format = true`, defaults to `"/var/longhorn"` when omitted or must be a safe absolute path under `/var/...` without `.` or `..`. Must be omitted (`null` or `""`) when `format = false`.
+    * `longhorn_v2_disk` (Boolean, Optional, default `false`): When `true` (requires `format = false`, `enable_longhorn = true`, `longhorn_data_engine = "v2" | "both"`, and target agent without `disable_longhorn_v2 = true`), automatically registers the raw disk as a Longhorn V2 SPDK block disk (`terraform_data.configure_longhorn_v2_disk`).
+    * `delete_protection` (Boolean, Optional, default `true`): Enables Hetzner API delete protection on `hcloud_volume.persistent`.
+    * `name` (String, Optional, default `null`): Explicit Hetzner Volume name (`<= 64` characters, unique across all slots); defaults to `"<cluster_name>-pv-<slot_key>"` (also enforced `<= 64` characters).
+    * `labels` (Map of Strings, Optional, default `{}`): Additional labels merged with module labels (`provisioner`, `cluster`, `scope = "persistent-volume"`, `slot`).
+  * **Mount, Re-Attach, Online Resize, and Detach Lifecycle:**
+    * Formatted slots mount by verified existing filesystem UUID (`blkid`) via `terraform_data.configure_persistent_volume` before `k3s-agent`/`rke2-agent` starts, refusing to auto-format or overwrite a mismatched filesystem/UUID on re-attach.
+    * Increasing `size` runs online filesystem expansion (`resize2fs` for `ext4`, `xfs_growfs` for `xfs`) via `terraform_data.resize_persistent_volume` without unmounting or detaching.
+    * On detach or target change, `configure_persistent_volume` flushes (`sync`), requires a clean fail-closed `umount` (refusing to detach a mounted filesystem with active writers), and removes the matching UUID/device entry from `/etc/fstab` before `hcloud_volume_attachment.persistent` detaches. If the old server is permanently unreachable during crash recovery, remove `terraform_data.configure_persistent_volume["<slot>"]` from state with `terraform state rm` before re-attaching.
+  * **Contract Guards & Caveats:**
+    * Plan-time validation rejects duplicate or overlapping nested `mount_path` values on the same agent across `longhorn_volume_size`, `attached_volumes`, and `persistent_volumes`. Omit `longhorn_volume_size` (or set `longhorn_volume_size = null`) on the target pool when mounting a formatted slot at `/var/longhorn`.
+    * Before moving or detaching a raw Longhorn V2 SPDK slot (`format = false`, `longhorn_v2_disk = true`), evict replicas and remove the `kh-v2-<volume_id>` disk entry from the old `nodes.longhorn.io` CR so SPDK releases the block device cleanly.
+    * Hetzner Cloud servers support at most `16` attached volumes total (`longhorn_volume` + `attached_volumes` + `persistent_volumes`).
+    * See [Day-2 Operations](operations.md#decoupled-persistent-storage-slots-persistent_volumes-and-same-name-node-replacement) for cross-node/cross-architecture moves and same-name replacement (`append_random_suffix = false` + `scripts/roll-node.sh --replace`).
+  * **Output (`output.persistent_volumes`):** Exposes a map keyed by slot name with `id`, `name`, `location`, `size`, `linux_device`, `format`, `mount_path`, `longhorn_v2_disk`, `delete_protection`, `attached_agent`, and `attached_server`.
 
 ```terraform
   # Enable Hetzner CSI storage. The default is true.
@@ -3091,6 +3140,7 @@ output "kubeconfig" {
 # output "control_plane_ips" { value = module.kube-hetzner.control_plane_ips }
 # output "agent_node_ips" { value = module.kube-hetzner.agent_node_ips }
 # output "load_balancer_ip" { value = module.kube-hetzner.load_balancer_ipv4 }
+# output "persistent_volumes" { value = module.kube-hetzner.persistent_volumes }
 ```
 
 * **`output "kubeconfig"` Block:**

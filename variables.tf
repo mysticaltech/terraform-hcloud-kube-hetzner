@@ -1783,6 +1783,86 @@ variable "agent_drain_on_destroy" {
   }
 }
 
+variable "persistent_volumes" {
+  description = "Optional map of standalone Hetzner Cloud Volumes decoupled from server lifecycle (#2299). Default {} creates zero extra resources (zero diff on existing clusters). Each map key is a stable storage slot whose underlying hcloud_volume (with delete_protection = true by default; set delete_protection = false and apply before intentionally deleting a volume) survives agent server replacement, nodepool retirement, cross-architecture migration, or temporary detachment (attach_to = null). Attachments are managed separately via hcloud_volume_attachment. Supports formatted ext4/xfs volumes mounted by filesystem UUID (never reformatted on re-attach, with online filesystem growth) and raw Longhorn V2 SPDK block disks (format = false, longhorn_v2_disk = true)."
+  type = map(object({
+    size     = number
+    location = string
+    attach_to = optional(object({
+      nodepool   = string
+      node_index = string
+    }), null)
+    format            = optional(bool, true)
+    filesystem        = optional(string, "ext4")
+    mount_path        = optional(string, null)
+    longhorn_v2_disk  = optional(bool, false)
+    delete_protection = optional(bool, true)
+    name              = optional(string, null)
+    labels            = optional(map(string), {})
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for slot_key, _ in var.persistent_volumes :
+      can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", slot_key)) && length(slot_key) <= 40
+    ])
+    error_message = "Each persistent_volumes map key must be a lowercase DNS-safe slot name (a-z, 0-9, '-', starting/ending with alphanumeric) up to 40 characters."
+  }
+
+  validation {
+    condition = alltrue([
+      for vol in values(var.persistent_volumes) :
+      vol.size != null ? (vol.size >= 10 && vol.size <= 10240 && floor(vol.size) == vol.size) : false
+    ])
+    error_message = "Each persistent_volumes entry must have an integer size between 10 and 10240 GB."
+  }
+
+  validation {
+    condition = alltrue([
+      for vol in values(var.persistent_volumes) :
+      vol.location != null ? contains(["fsn1", "hel1", "nbg1", "ash", "hil", "sin"], vol.location) : false
+    ])
+    error_message = "Each persistent_volumes entry location must be a supported Hetzner Cloud location: fsn1, hel1, nbg1, ash, hil, sin."
+  }
+
+  validation {
+    condition = alltrue([
+      for vol in values(var.persistent_volumes) :
+      vol.attach_to == null ? true : ((vol.attach_to.nodepool != null && vol.attach_to.node_index != null) ? (trimspace(vol.attach_to.nodepool) != "" && can(regex("^[0-9]+$", trimspace(vol.attach_to.node_index)))) : false)
+    ])
+    error_message = "When persistent_volumes[*].attach_to is set, nodepool must be non-empty and node_index must be a non-negative integer string (e.g. \"0\")."
+  }
+
+  validation {
+    condition = alltrue([
+      for vol in values(var.persistent_volumes) :
+      (vol.format == null || vol.longhorn_v2_disk == null) ? false : (vol.format ? ((vol.filesystem != null ? contains(["ext4", "xfs"], vol.filesystem) : false) && !vol.longhorn_v2_disk && (vol.mount_path == null ? true : (can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) && !contains(split("/", vol.mount_path), "..") && !contains(split("/", vol.mount_path), ".")))) : (vol.mount_path == null || vol.mount_path == ""))
+    ])
+    error_message = "Formatted persistent_volumes (format = true) require filesystem in [ext4, xfs], longhorn_v2_disk = false, and mount_path omitted (defaults to /var/longhorn) or a safe absolute path under /var without '.' or '..'. Raw block persistent_volumes (format = false) must omit mount_path."
+  }
+
+  validation {
+    condition = alltrue([
+      for vol in values(var.persistent_volumes) :
+      vol.name == null ? true : can(regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", trimspace(vol.name)))
+    ])
+    error_message = "When persistent_volumes[*].name is set, it must be 1 to 64 characters starting with an alphanumeric character and containing only letters, digits, '.', '_', or '-'."
+  }
+
+  validation {
+    condition = length([
+      for vol in values(var.persistent_volumes) : trimspace(vol.name)
+      if vol.name != null
+      ]) == length(distinct([
+        for vol in values(var.persistent_volumes) : trimspace(vol.name)
+        if vol.name != null
+    ]))
+    error_message = "Explicit persistent_volumes[*].name values must be unique across all slots."
+  }
+}
+
 variable "cluster_autoscaler_image" {
   type        = string
   default     = "registry.k8s.io/autoscaling/cluster-autoscaler"

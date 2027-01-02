@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.6.0"
+  # version = "3.7.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -907,6 +907,30 @@ module "kube-hetzner" {
   # longhorn_volume_size (⚠️ not a variable, just a possible agent nodepool attribute) with a value between 10 and 10240 GB to your agent nodepool definition, it will create and use the volume in question.
   # See the agent nodepool section for an example of how to do that.
   # Longhorn volumes are intentionally limited to static agent/control-plane nodepools. Autoscaled Longhorn volumes would require a write-capable Hetzner token in node user-data and leave detached volumes behind on scale-down.
+
+  # Optional standalone Hetzner Cloud Volumes decoupled from server lifecycle (#2299, default: {}).
+  # Each map key is a stable storage slot whose hcloud_volume (delete_protection = true by default)
+  # survives server replacement, nodepool retirement, cross-architecture moves, or detachment (attach_to = null).
+  # Omit longhorn_volume_size (or set longhorn_volume_size = null) on the target agent pool when mounting a formatted slot at /var/longhorn.
+  # persistent_volumes = {
+  #   "longhorn-data-0" = {
+  #     size              = 50
+  #     location          = "nbg1"
+  #     attach_to         = { nodepool = "storage", node_index = "0" } # or null to detach without deleting data
+  #     format            = true
+  #     filesystem        = "ext4"          # "ext4" or "xfs"
+  #     mount_path        = "/var/longhorn" # default when format = true; must be under /var/...
+  #     delete_protection = true
+  #   }
+  #   "longhorn-v2-0" = {
+  #     size              = 50
+  #     location          = "nbg1"
+  #     attach_to         = { nodepool = "storage", node_index = "0" }
+  #     format            = false
+  #     longhorn_v2_disk  = true # auto-registers as a Longhorn V2 SPDK block disk
+  #     delete_protection = true
+  #   }
+  # }
 
   # Enable Hetzner CSI storage. The default is true.
   # enable_hetzner_csi = true

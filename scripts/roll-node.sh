@@ -372,6 +372,7 @@ if [ "$DRY_RUN" = "true" ]; then
 fi
 
 command -v kubectl >/dev/null 2>&1 || { echo "ERROR: kubectl is required for --execute." >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 is required for --execute to run mandatory pre-flight saved-plan safety audits." >&2; exit 1; }
 
 wait_cluster_healthy() {
   local expected_node="${1:-}"
@@ -445,16 +446,21 @@ evict_longhorn_node() {
 collect_replace_targets() {
   local role="$1"
   local target="$2"
-  local mod_prefix="" node_key="" raw_key="" cand prefix_cand line
+  local mod_prefix="" node_key="" raw_key="" cand prefix_cand line server_id="" att_prefix="" slot_qkey=""
 
   node_key="$(extract_quoted_node_key "$target")"
   raw_key="$(extract_raw_node_key "$target")"
+  server_id="$(extract_server_field "$target" "id" || true)"
 
   if [ "$role" = "agent" ]; then
     mod_prefix="${target%%module.agents\[*}"
     # Target the entire host module instance so registries, kubelet_config,
     # zram, ssh_authorized_keys, ssh_port_reconcile, extra_networks, and RDNS
-    # converge on the replacement server.
+    # converge on the replacement server. Note: configure_longhorn_v2_disk is
+    # intentionally excluded here (like agent_drain_on_destroy) because its
+    # resource-level depends_on spans post_install_readiness and all servers;
+    # run a final untargeted apply (--final-apply) after Longhorn scheduling is
+    # re-enabled to converge V2 disk registration cleanly.
     printf '%s\n' "${mod_prefix}module.agents[${node_key}]"
     for cand in \
       "${mod_prefix}terraform_data.tailscale_agents[${node_key}]" \
@@ -480,6 +486,30 @@ collect_replace_targets() {
         esac
       done <<< "$STATE_LIST"
     done
+    # Target attachments and mount/resize resources for any decoupled
+    # persistent_volumes attached to this server, while explicitly NEVER
+    # targeting hcloud_volume.persistent so the underlying volume survives.
+    if [ -n "$server_id" ]; then
+      att_prefix="${mod_prefix}hcloud_volume_attachment.persistent["
+      while IFS= read -r line; do
+        case "$line" in
+          "${att_prefix}"*']')
+            if [ "$(extract_server_field "$line" "server_id" || true)" = "$server_id" ]; then
+              slot_qkey="${line#"${att_prefix}"}"
+              slot_qkey="${slot_qkey%]}"
+              printf '%s\n' "$line"
+              for cand in \
+                "${mod_prefix}terraform_data.configure_persistent_volume[${slot_qkey}]" \
+                "${mod_prefix}terraform_data.resize_persistent_volume[${slot_qkey}]"; do
+                if printf '%s\n' "$STATE_LIST" | grep -Fxq "$cand"; then
+                  printf '%s\n' "$cand"
+                fi
+              done
+            fi
+            ;;
+        esac
+      done <<< "$STATE_LIST"
+    fi
   else
     mod_prefix="${target%%module.control_planes\[*}"
     printf '%s\n' "${mod_prefix}module.control_planes[${node_key}]"
@@ -516,6 +546,8 @@ roll_single_node() {
   local role="$1"
   local target="$2"
   local node_name post_name
+  STATE_LIST="$("$IAC_CLI" state list 2>/dev/null || true)"
+  [ -n "$STATE_LIST" ] || { echo "ERROR: '$IAC_CLI state list' failed while refreshing state for $target." >&2; return 1; }
   node_name="$(extract_server_field "$target" "name")"
   [ -n "$node_name" ] || { echo "ERROR: Could not read node name for $target." >&2; return 1; }
 
@@ -529,6 +561,8 @@ roll_single_node() {
 
   local plan_args=(plan -input=false -no-color)
   local has_drain_guard=false
+  local has_v2_disks=false
+  local owned_pv_attachments=()
   if [ "$FORCE_REPLACE" = "true" ]; then
     local mod_prefix_chk="" node_key_chk=""
     if [ "$role" = "agent" ]; then
@@ -537,18 +571,28 @@ roll_single_node() {
       if printf '%s\n' "$STATE_LIST" | grep -Fxq "${mod_prefix_chk}terraform_data.agent_drain_on_destroy[${node_key_chk}]"; then
         has_drain_guard=true
       fi
+      if printf '%s\n' "$STATE_LIST" | grep -Fq "${mod_prefix_chk}terraform_data.configure_longhorn_v2_disk["; then
+        has_v2_disks=true
+      fi
     fi
     plan_args+=("-replace=$target")
     local dep_target
     while IFS= read -r dep_target; do
-      [ -n "$dep_target" ] && plan_args+=("-target=$dep_target")
+      [ -n "$dep_target" ] || continue
+      plan_args+=("-target=$dep_target")
+      case "$dep_target" in
+        *'.hcloud_volume_attachment.persistent['*|'hcloud_volume_attachment.persistent['*)
+          owned_pv_attachments+=("$dep_target")
+          ;;
+      esac
     done < <(collect_replace_targets "$role" "$target")
   else
     plan_args+=("-target=$target")
   fi
 
   # Pre-flight plan audit: verify Terraform dependency expansion does not mutate
-  # any unselected hcloud_server (preserves strict one-node-at-a-time safety).
+  # any unselected hcloud_server, destroy/replace any hcloud_volume.persistent,
+  # or mutate any unselected hcloud_volume_attachment.persistent.
   local plan_file
   plan_file="$(mktemp "${TMPDIR:-/tmp}/kh-roll-plan.XXXXXX")"
   plan_args+=("-out=$plan_file")
@@ -557,41 +601,57 @@ roll_single_node() {
     rm -f "$plan_file"
     return 1
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    local plan_json_file="${plan_file}.json"
-    if ! "$IAC_CLI" show -json "$plan_file" > "$plan_json_file" 2>&1; then
-      echo "ERROR: Failed to inspect saved plan with '$IAC_CLI show -json':" >&2
-      cat "$plan_json_file" >&2
-      rm -f "$plan_file" "$plan_json_file"
-      return 1
-    fi
-    if ! python3 - "$target" "$plan_json_file" <<'PY'
+  local plan_json_file="${plan_file}.json"
+  if ! "$IAC_CLI" show -json "$plan_file" > "$plan_json_file" 2>&1; then
+    echo "ERROR: Failed to inspect saved plan with '$IAC_CLI show -json':" >&2
+    cat "$plan_json_file" >&2
+    rm -f "$plan_file" "$plan_json_file"
+    return 1
+  fi
+  if ! python3 - "$target" "$plan_json_file" "${owned_pv_attachments[@]+"${owned_pv_attachments[@]}"}" <<'PY'
 import json, sys
 allowed, plan_path = sys.argv[1], sys.argv[2]
+allowed_pv_atts = set(sys.argv[3:])
 with open(plan_path, encoding="utf-8") as fh:
     data = json.load(fh)
-bad = []
+bad_servers = []
+bad_pvs = []
+bad_pv_atts = []
 for rc in data.get("resource_changes", []):
-    if rc.get("type") != "hcloud_server":
-        continue
     acts = (rc.get("change") or {}).get("actions") or []
     if acts in ([], ["no-op"], ["read"]):
         continue
-    if rc.get("address") != allowed:
-        bad.append(f"{rc.get('address')} ({','.join(acts)})")
-if bad:
+    addr = rc.get("address", "")
+    if rc.get("type") == "hcloud_server" and addr != allowed:
+        bad_servers.append(f"{addr} ({','.join(acts)})")
+    if rc.get("type") == "hcloud_volume" and rc.get("name") == "persistent" and "delete" in acts:
+        bad_pvs.append(f"{addr} ({','.join(acts)})")
+    if rc.get("type") == "hcloud_volume_attachment" and rc.get("name") == "persistent" and addr not in allowed_pv_atts:
+        bad_pv_atts.append(f"{addr} ({','.join(acts)})")
+if bad_servers:
     print("ERROR: Targeted plan would also mutate unselected hcloud_server resource(s):", file=sys.stderr)
-    for item in bad:
+    for item in bad_servers:
         print(f"  - {item}", file=sys.stderr)
     print("Refusing to break serial one-node-at-a-time safety.", file=sys.stderr)
     sys.exit(1)
+if bad_pvs:
+    print("ERROR: Targeted plan would destroy/replace decoupled persistent volume(s):", file=sys.stderr)
+    for item in bad_pvs:
+        print(f"  - {item}", file=sys.stderr)
+    print("Refusing to destroy persistent_volumes during a node roll.", file=sys.stderr)
+    sys.exit(1)
+if bad_pv_atts:
+    print("ERROR: Targeted plan would mutate unselected persistent volume attachment(s):", file=sys.stderr)
+    for item in bad_pv_atts:
+        print(f"  - {item}", file=sys.stderr)
+    print("Refusing to touch persistent volumes attached to other servers during a single-node roll.", file=sys.stderr)
+    sys.exit(1)
 PY
-    then
-      rm -f "$plan_file" "$plan_json_file"
-      return 1
-    fi
-    rm -f "$plan_json_file"
+  then
+    rm -f "$plan_file" "$plan_json_file"
+    return 1
   fi
+  rm -f "$plan_json_file"
 
   echo "Cordoning $node_name..."
   "${KCTL[@]}" cordon "$node_name"
@@ -607,8 +667,15 @@ PY
     --timeout="${DRAIN_TIMEOUT}s"
 
   if [ "$FORCE_REPLACE" = "true" ]; then
-    echo "Deleting stale Kubernetes node object $node_name prior to replacement..."
+    echo "Deleting stale Kubernetes node object and node-password secret(s) for $node_name prior to replacement..."
     "${KCTL[@]}" delete node "$node_name" --ignore-not-found=true
+    "${KCTL[@]}" -n kube-system delete secret "${node_name}.node-password.k3s" "${node_name}.node-password.rke2" --ignore-not-found=true
+    if [ "$role" = "agent" ] && [ "$EVICT_LONGHORN" = "true" ] && \
+       "${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$node_name" >/dev/null 2>&1; then
+      echo "Clearing evictionRequested on empty Longhorn node CR $node_name prior to same-name rejoin..."
+      "${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$node_name" --type=merge \
+        -p '{"spec":{"evictionRequested":false}}' || true
+    fi
   fi
 
   echo "Applying audited plan for $target..."
@@ -619,6 +686,9 @@ PY
   rm -f "$plan_file"
   if [ "$has_drain_guard" = "true" ] && [ "$AUTO_FINAL_APPLY" != "true" ]; then
     echo "Note: agent_drain_on_destroy was excluded from targeted replacement to avoid pulling unselected agents via depends_on; run a final '$IAC_CLI apply' (or pass --final-apply) to re-arm the drain guard on $node_name."
+  fi
+  if [ "$has_v2_disks" = "true" ] && [ "$AUTO_FINAL_APPLY" != "true" ]; then
+    echo "Note: configure_longhorn_v2_disk was excluded from targeted replacement to avoid whole-cluster depends_on fan-out; run a final '$IAC_CLI apply' (or pass --final-apply) after scheduling is re-enabled to converge V2 disk registration."
   fi
 
   post_name="$(extract_server_field "$target" "name" || echo "$node_name")"

@@ -1325,6 +1325,104 @@ resource "terraform_data" "validation_contract" {
       )
       error_message = "Every Longhorn V2-enabled node requires at least 2 vCPUs and RAM >= (longhorn_v2_hugepages_2mi * 2 MiB) + 2048 MiB. Use a larger server_type, lower longhorn_v2_hugepages_2mi, or set disable_longhorn_v2 = true on non-storage nodepools."
     }
+
+    precondition {
+      condition = alltrue([
+        for slot_key, vol in var.persistent_volumes :
+        length(coalesce(vol.name != null ? trimspace(vol.name) : null, "${var.cluster_name}-pv-${slot_key}")) <= 64
+      ])
+      error_message = "Every persistent_volumes volume name (explicit name or default '<cluster_name>-pv-<slot_key>') must be 64 characters or fewer."
+    }
+
+    precondition {
+      condition = length([
+        for slot_key, vol in var.persistent_volumes :
+        coalesce(vol.name != null ? trimspace(vol.name) : null, "${var.cluster_name}-pv-${slot_key}")
+        ]) == length(distinct([
+          for slot_key, vol in var.persistent_volumes :
+          coalesce(vol.name != null ? trimspace(vol.name) : null, "${var.cluster_name}-pv-${slot_key}")
+      ]))
+      error_message = "Effective persistent_volumes names (explicit name or default '<cluster_name>-pv-<slot_key>') must be unique across all slots."
+    }
+
+    precondition {
+      condition = alltrue([
+        for slot_key, matches in local.persistent_volume_candidate_agent_keys :
+        length(matches) == 1
+      ])
+      error_message = "Every persistent_volumes[*].attach_to must resolve unambiguously to an existing static agent node (matching nodepool name and node_index). Reassign attach_to to an active agent or set attach_to = null to detach safely before retiring a server."
+    }
+
+    precondition {
+      condition = alltrue([
+        for slot_key, agent_key in local.persistent_volume_target_agent_key :
+        var.persistent_volumes[slot_key].location == local.agent_nodes[agent_key].location
+      ])
+      error_message = "Hetzner Cloud Volumes can only attach to servers in the exact same location. Match persistent_volumes[*].location with the target agent node's location (or detach with attach_to = null)."
+    }
+
+    precondition {
+      condition = alltrue([
+        for agent_key, slot_keys in local.formatted_persistent_volume_slots_by_agent : (
+          length(concat(
+            (var.enable_longhorn && local.agent_nodes[agent_key].longhorn_volume_size >= 10 && local.agent_nodes[agent_key].longhorn_volume_size <= 10240 && !(var.longhorn_data_engine == "v2" && !local.agent_nodes[agent_key].disable_longhorn_v2)) ? [local.agent_nodes[agent_key].longhorn_mount_path] : [],
+            [for vol in coalesce(local.agent_nodes[agent_key].attached_volumes, []) : vol.mount_path if vol.format],
+            [for slot_key in slot_keys : local.persistent_volume_mount_path[slot_key]]
+            )) == length(distinct(concat(
+              (var.enable_longhorn && local.agent_nodes[agent_key].longhorn_volume_size >= 10 && local.agent_nodes[agent_key].longhorn_volume_size <= 10240 && !(var.longhorn_data_engine == "v2" && !local.agent_nodes[agent_key].disable_longhorn_v2)) ? [local.agent_nodes[agent_key].longhorn_mount_path] : [],
+              [for vol in coalesce(local.agent_nodes[agent_key].attached_volumes, []) : vol.mount_path if vol.format],
+              [for slot_key in slot_keys : local.persistent_volume_mount_path[slot_key]]
+          )))
+        )
+        if length(slot_keys) > 0
+      ])
+      error_message = "Duplicate mount_path detected on an agent node combining persistent_volumes with longhorn_volume_size or attached_volumes. When attaching a formatted persistent_volumes slot at /var/longhorn, omit longhorn_volume_size (or set longhorn_volume_size = null) on that agent nodepool or use a distinct mount_path."
+    }
+
+    precondition {
+      condition = alltrue(flatten([
+        for agent_key, slot_keys in local.formatted_persistent_volume_slots_by_agent : [
+          for pair in setproduct(
+            concat(
+              (var.enable_longhorn && local.agent_nodes[agent_key].longhorn_volume_size >= 10 && local.agent_nodes[agent_key].longhorn_volume_size <= 10240 && !(var.longhorn_data_engine == "v2" && !local.agent_nodes[agent_key].disable_longhorn_v2)) ? [local.agent_nodes[agent_key].longhorn_mount_path] : [],
+              [for vol in coalesce(local.agent_nodes[agent_key].attached_volumes, []) : vol.mount_path if vol.format],
+              [for slot_key in slot_keys : local.persistent_volume_mount_path[slot_key]]
+            ),
+            concat(
+              (var.enable_longhorn && local.agent_nodes[agent_key].longhorn_volume_size >= 10 && local.agent_nodes[agent_key].longhorn_volume_size <= 10240 && !(var.longhorn_data_engine == "v2" && !local.agent_nodes[agent_key].disable_longhorn_v2)) ? [local.agent_nodes[agent_key].longhorn_mount_path] : [],
+              [for vol in coalesce(local.agent_nodes[agent_key].attached_volumes, []) : vol.mount_path if vol.format],
+              [for slot_key in slot_keys : local.persistent_volume_mount_path[slot_key]]
+            )
+          ) :
+          pair[0] == pair[1] || !startswith(pair[1], "${pair[0]}/")
+        ]
+        if length(slot_keys) > 0
+      ]))
+      error_message = "Overlapping nested mount_path prefixes (for example /var/longhorn and /var/longhorn/sub) on the same agent node are not allowed with persistent_volumes because parallel mounts can shadow one another."
+    }
+
+    precondition {
+      condition = alltrue([
+        for slot_key, vol in var.persistent_volumes :
+        !vol.longhorn_v2_disk ? true : (
+          var.enable_longhorn &&
+          local.longhorn_v2_enabled &&
+          (contains(keys(local.persistent_volume_target_agent_key), slot_key) ? !local.agent_nodes[local.persistent_volume_target_agent_key[slot_key]].disable_longhorn_v2 : true)
+        )
+      ])
+      error_message = "persistent_volumes[*].longhorn_v2_disk = true requires enable_longhorn = true, longhorn_data_engine = \"v2\" or \"both\", and a target agent without disable_longhorn_v2 = true."
+    }
+
+    precondition {
+      condition = alltrue([
+        for agent_key in distinct(values(local.persistent_volume_target_agent_key)) : (
+          (var.enable_longhorn && local.agent_nodes[agent_key].longhorn_volume_size >= 10 && local.agent_nodes[agent_key].longhorn_volume_size <= 10240 ? 1 : 0) +
+          length(coalesce(local.agent_nodes[agent_key].attached_volumes, [])) +
+          length([for _, target in local.persistent_volume_target_agent_key : target if target == agent_key])
+        ) <= 16
+      ])
+      error_message = "Hetzner Cloud servers support at most 16 attached volumes. Reduce the total number of longhorn_volume, attached_volumes, and persistent_volumes attached to a single agent."
+    }
   }
 }
 
