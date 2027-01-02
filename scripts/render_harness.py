@@ -4289,6 +4289,14 @@ def assert_persistent_volumes_contract() -> None:
     bash_syntax_check(label, mount_body)
     bash_syntax_check(label, resize_body)
     bash_syntax_check(label, unmount_body)
+    # Verify configure_persistent_volume fails closed before detach (never skips busy unmount via on_failure = continue or umount -l)
+    cfg_pv_start = agents_tf.index('resource "terraform_data" "configure_persistent_volume"')
+    cfg_pv_end = agents_tf.index('resource "terraform_data" "resize_persistent_volume"', cfg_pv_start)
+    if "on_failure=continue" in normalize_hcl(agents_tf[cfg_pv_start:cfg_pv_end]):
+        fail(label, "configure_persistent_volume must fail closed on busy unmount (must not set on_failure = continue)")
+    if "umount -l" in unmount_body or "umount --lazy" in unmount_body:
+        fail(label, "persistent_volume_unmount_script_body must require a clean unmount (no lazy umount)")
+
     for forbidden in ("mkfs", "wipefs"):
         if forbidden in mount_body or forbidden in resize_body or forbidden in unmount_body:
             fail(label, f"persistent volume scripts must never format/wipe data ({forbidden!r})")
@@ -4376,6 +4384,24 @@ def assert_persistent_volumes_contract() -> None:
         post_fstab = fake_fstab.read_text(encoding="utf-8")
         if "1111-2222" in post_fstab or "UUID=3333-replacement" not in post_fstab:
             fail(label, f"unmount script did not preserve unrelated UUID at same path: {post_fstab!r}")
+        # 4) Busy mount fails closed and leaves /etc/fstab untouched
+        fake_fstab.write_text(
+            f"# initial fstab\nUUID=1111-2222 {fake_mount} ext4 discard,nofail,defaults 0 0\n",
+            encoding="utf-8",
+        )
+        (bin_dir / "mountpoint").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "findmnt").write_text(f"#!/bin/sh\necho '{fake_dev}'\n", encoding="utf-8")
+        (bin_dir / "umount").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        busy_umount = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"DEVICE='{fake_dev}'; MOUNT_PATH='{fake_mount}'\n{patched_unmount}"],
+            env=sim_env,
+            text=True,
+            capture_output=True,
+        )
+        if busy_umount.returncode == 0 or "still busy" not in busy_umount.stderr:
+            fail(label, f"unmount script must fail closed on busy mount: {busy_umount.stdout}{busy_umount.stderr}")
+        if "UUID=1111-2222" not in fake_fstab.read_text(encoding="utf-8"):
+            fail(label, "unmount script must keep /etc/fstab intact when unmount fails closed")
 
     # Stateful provider-free Terraform check: variable negatives + real agents.tf & validation-contract.tf
     # detached/unresolved/collision/overlap evaluation + move/detach/online-resize graph checks!

@@ -3353,27 +3353,6 @@ fi
 
 sync || true
 
-if [ -f /etc/fstab ]; then
-  FSTAB_LOCK="$${KH_FSTAB_LOCK:-/run/kh-fstab.lock}"
-  if command -v flock >/dev/null 2>&1; then
-    exec 8>"$FSTAB_LOCK"
-    flock -w 60 8
-  fi
-  tmp_fstab="$(mktemp)"
-  awk -v uuid="$uuid" -v device="$DEVICE" '
-    $0 ~ /^#/ { print; next }
-    device != "" && $1 == device { next }
-    uuid != "" && $1 == "UUID=" uuid { next }
-    { print }
-  ' /etc/fstab > "$tmp_fstab"
-  cat "$tmp_fstab" > /etc/fstab
-  rm -f "$tmp_fstab"
-  if command -v flock >/dev/null 2>&1; then
-    flock -u 8 || true
-    exec 8>&-
-  fi
-fi
-
 if mountpoint -q "$MOUNT_PATH"; then
   mounted_source="$(findmnt -rn -M "$MOUNT_PATH" -o SOURCE 2>/dev/null | head -n 1 || true)"
   mounted_uuid="$(blkid -c /dev/null -s UUID -o value "$mounted_source" 2>/dev/null || true)"
@@ -3393,7 +3372,7 @@ if mountpoint -q "$MOUNT_PATH"; then
   fi
   if [ "$should_unmount" = "true" ]; then
     unmounted=false
-    for _ in 1 2 3; do
+    for _ in 1 2 3 4 5; do
       sync || true
       if umount "$MOUNT_PATH" 2>/dev/null; then
         unmounted=true
@@ -3402,10 +3381,30 @@ if mountpoint -q "$MOUNT_PATH"; then
       sleep 2
     done
     if [ "$unmounted" != "true" ]; then
-      echo "Warning: $MOUNT_PATH remained busy before detach (e.g. DaemonSet mount reference); flushing and running lazy unmount." >&2
-      sync || true
-      umount -l "$MOUNT_PATH" 2>/dev/null || true
+      echo "ERROR: $MOUNT_PATH is still busy and could not be cleanly unmounted before detaching $DEVICE; refusing to detach a mounted filesystem with active writers. Drain workloads or stop processes holding $MOUNT_PATH open and retry (if this server is permanently unreachable, remove configure_persistent_volume from state with 'terraform state rm')." >&2
+      exit 1
     fi
+  fi
+fi
+
+if [ -f /etc/fstab ]; then
+  FSTAB_LOCK="$${KH_FSTAB_LOCK:-/run/kh-fstab.lock}"
+  if command -v flock >/dev/null 2>&1; then
+    exec 8>"$FSTAB_LOCK"
+    flock -w 60 8
+  fi
+  tmp_fstab="$(mktemp)"
+  awk -v uuid="$uuid" -v device="$DEVICE" '
+    $0 ~ /^#/ { print; next }
+    device != "" && $1 == device { next }
+    uuid != "" && $1 == "UUID=" uuid { next }
+    { print }
+  ' /etc/fstab > "$tmp_fstab"
+  cat "$tmp_fstab" > /etc/fstab
+  rm -f "$tmp_fstab"
+  if command -v flock >/dev/null 2>&1; then
+    flock -u 8 || true
+    exec 8>&-
   fi
 fi
 sync || true

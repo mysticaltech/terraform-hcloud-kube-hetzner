@@ -816,9 +816,8 @@ resource "terraform_data" "configure_persistent_volume" {
   }
 
   provisioner "remote-exec" {
-    when       = destroy
-    on_failure = continue
-    inline     = [self.input.unmount_script]
+    when   = destroy
+    inline = [self.input.unmount_script]
   }
 
   lifecycle {
