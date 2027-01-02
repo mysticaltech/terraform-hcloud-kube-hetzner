@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0] - 2027-01-02
+
 ### ⚠️ Upgrade Notes
 
 - **Zero breaking changes / zero diff on default clusters**: Existing clusters with default `persistent_volumes = {}` and `agent_drain_on_destroy = null` see zero diff and zero Hetzner server or volume changes. Existing clusters that opted into `agent_drain_on_destroy != null` see a safe in-place `input` update on `terraform_data.agent_drain_on_destroy` (no replacement, no drain triggered) to pick up the node-password secret cleanup and FD hygiene.
