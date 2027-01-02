@@ -150,26 +150,30 @@ def main():
             return data["planned_values"]["outputs"]["channels"]["value"]
 
         defaults = plan({})
-        assert defaults["k3s"]["version"] == "v1.36.3+k3s1"
+        assert defaults["k3s"]["version"] == "v1.37.4+k3s1"
         assert defaults["rke2"]["version"] == "v1.32.5+rke2r1"
         assert defaults["k3s"]["plans"].count("channels/stable") == 2
         assert defaults["rke2"]["plans"].count("version: v1.32.5+rke2r1") == 2
         legacy_ingress = {"disable": ["rke2-ingress-nginx"]}
         assert defaults["rke2"]["bootstrap_ingress"] == defaults["rke2"]["steady_ingress"] == legacy_ingress
         assert plan({"rke2_channel": "v1.36"}) == defaults
-        print(f"PASS {args.cli}: defaults unchanged; RKE2 exact default still overrides channel")
+        print(f"PASS {args.cli}: K3s stable boots v1.37.4+k3s1; RKE2 exact default still overrides channel")
 
         minor_channels = {
-            "k3s": {"v1.36": "v1.36.3+k3s1", "v1.37": "v1.37.4+k3s1"},
-            "rke2": {"v1.36": "v1.36.3+rke2r1", "v1.37": "v1.37.4+rke2r1"},
+            "k3s": {"v1.36": "v1.36.8+k3s1", "v1.37": "v1.37.4+k3s1"},
+            "rke2": {"v1.36": "v1.36.8+rke2r1", "v1.37": "v1.37.4+rke2r1"},
+        }
+        expected_channels = {
+            "k3s": {"stable": "v1.37.4+k3s1", "latest": "v1.37.4+k3s1", **minor_channels["k3s"]},
+            "rke2": {"stable": "v1.37.4+rke2r1", "latest": "v1.37.4+rke2r1", **minor_channels["rke2"]},
         }
         for distro, minors in minor_channels.items():
             release = minors["v1.36"]
             for channel in ("stable", "latest", "testing", *minors):
                 result = plan({f"{distro}_channel": channel, f"{distro}_version": ""})[distro]
                 assert result["plans"].count(f"channel: https://update.{distro}.io/v1-release/channels/{channel}") == 2
-                if channel in minors:
-                    pinned = minors[channel]
+                if channel in expected_channels[distro]:
+                    pinned = expected_channels[distro][channel]
                     assert result["version"] == pinned
                     assert set(result["digests"]) == {"amd64", "arm64"}
                     assert all(len(digest) == 64 for digest in result["digests"].values())

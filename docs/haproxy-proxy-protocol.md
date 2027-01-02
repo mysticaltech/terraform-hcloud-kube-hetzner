@@ -10,8 +10,8 @@ Klipper does not render this setting. `haproxy_values` replaces the defaults;
 
 The list matches the **TCP socket peer before the PROXY header is decoded**,
 not the client address carried inside that header or an HTTP forwarded header.
-The pinned chart 1.52.1 uses ingress controller 3.2.12, whose
-[rule generator](https://github.com/haproxytech/kubernetes-ingress/blob/v3.2.12/pkg/haproxy/rules/reqProxyProtocol.go)
+The pinned chart 1.54.4 uses ingress controller 3.2.19, whose
+[rule generator](https://github.com/haproxytech/kubernetes-ingress/blob/v3.2.19/pkg/haproxy/rules/reqProxyProtocol.go)
 produces a conditional `tcp-request connection expect-proxy layer4` rule.
 
 | Socket peer | PROXY preamble before TLS | Ordinary TLS |

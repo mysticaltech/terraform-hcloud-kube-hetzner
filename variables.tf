@@ -1871,7 +1871,7 @@ variable "cluster_autoscaler_image" {
 
 variable "cluster_autoscaler_version" {
   type        = string
-  default     = "v1.33.3"
+  default     = "v1.34.6"
   description = "Version of Kubernetes Cluster Autoscaler for Hetzner Cloud. Should be aligned with Kubernetes version. Available versions for the official image can be found at https://explore.ggcr.dev/?repo=registry.k8s.io%2Fautoscaling%2Fcluster-autoscaler."
 }
 
@@ -2916,7 +2916,7 @@ variable "cilium_merge_values" {
 
 variable "cilium_version" {
   type        = string
-  default     = "1.19.3"
+  default     = "1.19.12"
   description = "Version of Cilium. See https://github.com/cilium/cilium/releases for the available versions."
 }
 
@@ -3693,7 +3693,7 @@ variable "keep_disk_control_plane_nodes" {
 
 variable "system_upgrade_controller_version" {
   type        = string
-  default     = "v0.18.0"
+  default     = "v0.21.1"
   description = "Version of the System Upgrade Controller for automated Kubernetes upgrades. v0.15.0+ supports the 'window' parameter for scheduling upgrades. See https://github.com/rancher/system-upgrade-controller/releases for available versions."
 }
 

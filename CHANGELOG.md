@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **Zero protected cloud infrastructure replacement**: Upgrading an existing cluster from `v3.7.0` to `v3.8.0` does **not** recreate or destroy any Hetzner servers, networks, volumes, load balancers, or IPs. Existing clusters using default unset addon versions see an expected, idempotent operational `terraform_data.kustomization` + `post_install_readiness` (or `rke2_kustomization` + `rke2_post_install_readiness`, plus `configure_autoscaler` when autoscaler pools exist) replay to roll out the updated addon charts and manifests; pin any individual `*_version` variable if you want to stay on an older addon release.
+- **K3s & RKE2 `stable`/`latest` channel bootstrap moved to `v1.37.4`**: Aligns fresh node & autoscaler bootstrap with upstream `update.k3s.io` / `update.rke2.io` `stable` channels (`v1.37.4+k3s1` / `v1.37.4+rke2r1`). Existing K3s static nodes and default RKE2 clusters (`rke2_version = "v1.32.5+rke2r1"`) are untouched. **Existing RKE2 clusters explicitly using `rke2_version = ""` with `rke2_channel = "stable"` or `"latest"`** will update `/etc/rancher/rke2/config.yaml` via `terraform_data.control_plane_config_rke2` (suppressing bundled `rke2-ingress-nginx` and `rke2-gateway-api-crd` via `ingress-controller: ["none"]` / `disable`) and restart `rke2-server` (or touch the Kured sentinel); review `docs/upgrades.md` before upgrading an RKE2 cluster that relies on RKE2's bundled Gateway API CRDs, or pin `rke2_channel = "v1.36"` / exact `rke2_version`. Pin `k3s_channel = "v1.36"` (now `v1.36.8+k3s1`) or `k3s_version` / `k3s_bootstrap_version` to stay on `v1.36`.
+- **Hetzner CCM `1.39.3` Robot server ExternalIP cleanup**: On clusters with `enable_robot_ccm = true` and `load-balancer.hetzner.cloud/use-private-ip: "true"` (default), Hetzner CCM `1.39.1+` automatically removes leftover `ExternalIP` targets on Robot servers once private `InternalIP` targets are active; verify Robot `InternalIP` targets are healthy before upgrading, or pin `hetzner_ccm_version = "1.33.0"`.
+- **Non-breaking major/minor lines intentionally preserved**: To prevent surprise breaking upgrades on existing clusters, defaults remain on non-breaking lines for Traefik (`42.4.3`, avoiding `43.x` major chart/CRD/PDB changes), HAProxy (`1.54.4` / controller `3.2.19`, avoiding `1.55+` / controller `3.4.0` removal of config snippets and `server-slots`), Cert-Manager (`v1.20.5`, avoiding `v1.21`/`v1.22` Helm schema, `TokenRequest` RBAC, and `P-256 -> P-384` curve changes), Cluster Autoscaler (`v1.34.6`, keeping DRA disabled by default so Kubernetes `v1.32`/`v1.33` clusters do not fail watching `resource.k8s.io/v1`), and Rancher (`2.14.3`, latest `2.14.x` in the `stable` chart repo). Operators who want newer major/minor lines can opt in explicitly via `traefik_version`, `haproxy_version`, `cert_manager_version`, or `cluster_autoscaler_version`.
+
+### 🔒 Security
+
+- **Hetzner CSI Driver `2.21.2` -> `2.25.0`**: Incorporates Go security updates addressing `CVE-2026-78663` (CRITICAL), `CVE-2026-111943`, and 7 additional Go sidecar CVEs, adds Kubernetes `v1.37` support, and supports disabling dm-crypt workqueues on LUKS volumes.
+- **Hetzner Cloud Controller Manager `1.33.0` -> `1.39.3`**: Mitigates Go `CVE-2026-111943`, adds Kubernetes `v1.37` support and Load Balancer Primary IP support.
+- **Cert-Manager `v1.20.3` -> `v1.20.5`**: Rebuilt on Debian 13 with Go `1.26.10` (`CVE-2026-111943` mitigation) and removes trust in the compromised eMudhra CA (`emSign ECC Root CA - G3`) on the same non-breaking `v1.20` minor line.
+- **System Upgrade Controller `v0.18.0` -> `v0.21.1`**: Go `1.26.11` and `cel-go v0.30.0` security fixes plus Kubernetes `v1.36`/`v1.37` compatibility.
+- **Cluster Autoscaler `v1.33.3` -> `v1.34.6`**: Rebuilt with Go `1.26.10` (`CVE-2026-111943` / `GO-2026-6809` mitigation and refreshed Distroless trust bundle) while keeping Dynamic Resource Allocation disabled by default for full Kubernetes `v1.32`–`v1.37` compatibility.
+- **K3s & RKE2 channel refreshes**: Refreshed `v1.36` channels to `v1.36.8+k3s1` / `v1.36.8+rke2r1` and aligned `stable`/`latest` channels with upstream `v1.37.4+k3s1` / `v1.37.4+rke2r1` (all backed by official SHA-256 digests).
+
+### 🔧 Changes
+
+- **Addon & CNI patch refreshes**:
+  - Cilium `1.19.3` -> `1.19.12` (same `1.19` minor line)
+  - Longhorn default `v1.12.0` -> `v1.12.2` (aligns V1 default with V2 default, `kubeVersion >= 1.25.0`)
+  - Calico `v3.32.1` -> `v3.32.4` (same `v3.32` minor line)
+  - HAProxy Ingress Controller chart `1.52.1` -> `1.54.4` (HAProxy controller `3.2.12` -> `3.2.19`, preserving config snippets and `server-slots`, `kubeVersion >= 1.23.0`)
+  - CSI Driver SMB `1.20.3` -> `1.20.4`
+  - Held Rancher at `2.14.3`, Kured at `1.23.0`, NGINX Ingress at `4.15.1`, and Traefik at `42.4.3`.
+
 ## [3.7.0] - 2027-01-02
 
 ### ⚠️ Upgrade Notes

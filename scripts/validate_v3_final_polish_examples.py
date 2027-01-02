@@ -46,7 +46,7 @@ def main() -> int:
 
     require(errors, 'variable "cilium_gateway_api_enabled"' in variables, "variables.tf must define cilium_gateway_api_enabled")
     require(errors, 'cni_plugin == "cilium" && !var.enable_kube_proxy' in module_contract, "Cilium Gateway API must validate Cilium plus kube-proxy replacement")
-    require(errors, "1.19.3" in variables, "variables.tf should default Cilium to the current v3 Gateway-capable line")
+    require(errors, "1.19.12" in variables, "variables.tf should default Cilium to the current v3 Gateway-capable line")
     require(errors, 'variable "embedded_registry_mirror"' in variables, "variables.tf must define embedded_registry_mirror")
     require(errors, "embedded_registry_mirror.registries must not contain duplicates" in variables, "embedded registry mirror must reject duplicate registries")
     require(errors, "advertise_node_private_routes = true" in module_contract, "embedded registry mirror must enforce Tailscale route advertisement for multinetwork")

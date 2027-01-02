@@ -17,7 +17,7 @@ A highly optimized, easy-to-operate Kubernetes cluster powered by k3s or RKE2 on
 [![Terraform](https://img.shields.io/badge/Terraform-%3E%3D1.10.1-844FBA?style=flat-square&logo=terraform)](https://terraform.io)&nbsp;&nbsp;
 [![OpenTofu](https://img.shields.io/badge/OpenTofu-Compatible-FFDA18?style=flat-square&logo=opentofu)](https://opentofu.org)&nbsp;&nbsp;
 [![HCloud Provider](https://img.shields.io/badge/hcloud-%3E%3D1.62.0-00ADEF?style=flat-square)](https://registry.terraform.io/providers/hetznercloud/hcloud/latest)&nbsp;&nbsp;
-[![K3s](https://img.shields.io/badge/K3s-v1.36-FFC61C?style=flat-square&logo=k3s)](https://k3s.io)&nbsp;&nbsp;
+[![K3s](https://img.shields.io/badge/K3s-v1.37-FFC61C?style=flat-square&logo=k3s)](https://k3s.io)&nbsp;&nbsp;
 [![Docs](https://img.shields.io/badge/Docs-index-2F80ED?style=flat-square)](docs/index.md)&nbsp;&nbsp;
 [![License](https://img.shields.io/github/license/kube-hetzner/terraform-hcloud-kube-hetzner?style=flat-square&color=blue)](LICENSE)&nbsp;&nbsp;
 [![GitHub Stars](https://img.shields.io/github/stars/kube-hetzner/terraform-hcloud-kube-hetzner?style=flat-square&logo=github)](https://github.com/mysticaltech/terraform-hcloud-kube-hetzner)
@@ -36,7 +36,7 @@ A highly optimized, easy-to-operate Kubernetes cluster powered by k3s or RKE2 on
 - **Plan-time guardrails:** invalid topology and cross-variable combinations fail before infrastructure is created.
 - **Evidence-backed releases:** release claims are tied to live apply, upgrade, health, and destroy evidence in [`docs/v3-release-evidence.md`](docs/v3-release-evidence.md).
 
-**Current release:** [v3.7.0 release notes](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/releases/tag/v3.7.0) | [Changelog](CHANGELOG.md) | [3.x upgrade guide](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2232) | [v2 to v3 migration](MIGRATION.md)
+**Current release:** [v3.8.0 release notes](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/releases/tag/v3.8.0) | [Changelog](CHANGELOG.md) | [3.x upgrade guide](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2232) | [v2 to v3 migration](MIGRATION.md)
 
 ## Quick Start
 

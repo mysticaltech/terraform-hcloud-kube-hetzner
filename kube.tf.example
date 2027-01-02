@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.7.0"
+  # version = "3.8.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -760,7 +760,7 @@ module "kube-hetzner" {
   # Example:
   #
   # cluster_autoscaler_image = "registry.k8s.io/autoscaling/cluster-autoscaler"
-  # cluster_autoscaler_version = "v1.33.3"
+  # cluster_autoscaler_version = "v1.34.6"
   # cluster_autoscaler_log_level = 4
   # cluster_autoscaler_log_to_stderr = true
   # cluster_autoscaler_stderr_threshold = "INFO"
@@ -864,7 +864,7 @@ module "kube-hetzner" {
   # enable_csi_driver_smb = true
   # csi-driver-smb defaults to a reviewed chart version. Set "latest" or legacy "*" only if you intentionally want to float to the latest chart available.
   # See https://github.com/kubernetes-csi/csi-driver-smb/releases for the available versions.
-  # csi_driver_smb_version = "1.20.3"
+  # csi_driver_smb_version = "1.20.4"
 
   # iscsid is always enabled on all nodes by kube-hetzner.
   # This keeps iSCSI-backed storage (for example Longhorn) working consistently after node reboots.
@@ -939,7 +939,7 @@ module "kube-hetzner" {
   # Unset uses the reviewed module defaults. Set "latest" only if you intentionally want upstream GitHub latest resolved at plan time.
   # v3 always installs Hetzner CCM through the HelmChart manifest and removes the old raw-manifest CCM path.
   # See https://github.com/hetznercloud/hcloud-cloud-controller-manager/releases for the available versions.
-  # hetzner_ccm_version = "1.33.0"
+  # hetzner_ccm_version = "1.39.3"
 
   # To enable Hetzner CCM compatibility with dedicated Robot servers, set the `enable_robot_ccm` to "true", default is "false".
   # Requirements for the CCM and Kubernetes Cluster to work with dedicated Robot servers:
@@ -970,7 +970,7 @@ module "kube-hetzner" {
   # ]
 
   # See https://github.com/hetznercloud/csi-driver/releases for the available versions.
-  # hetzner_csi_version = "2.21.2"
+  # hetzner_csi_version = "2.25.0"
   # You can customize Helm values with hetzner_csi_values, or overlay defaults with hetzner_csi_merge_values.
 
   # To pass custom Helm values to the Hetzner CSI driver, use hetzner_csi_values.
@@ -1232,7 +1232,7 @@ module "kube-hetzner" {
   # Allows to specify the version of the System Upgrade Controller for automated upgrades of k3s.
   # v0.15.0+ supports the 'window' parameter for scheduling upgrade times.
   # See https://github.com/rancher/system-upgrade-controller/releases for the available versions.
-  # system_upgrade_controller_version = "v0.18.0"
+  # system_upgrade_controller_version = "v0.21.1"
 
   # Schedule window for k3s automated upgrades (system-upgrade-controller v0.15.0+).
   # Restricts upgrade job creation to the specified time window.
@@ -1475,7 +1475,7 @@ module "kube-hetzner" {
 
   # You can choose the version of Cilium that you want. By default we keep the version up to date and configure Cilium with compatible settings according to the version.
   # See https://github.com/cilium/cilium/releases for the available versions.
-  # cilium_version = "1.19.3"
+  # cilium_version = "1.19.12"
 
   # Set native-routing mode ("native") or tunneling mode ("tunnel"). Default: tunnel
   # cilium_routing_mode = "native"
@@ -1517,7 +1517,7 @@ module "kube-hetzner" {
   # Unset uses the reviewed module default. Set "latest" only if you intentionally want upstream GitHub latest resolved at plan time.
   # More info on available versions can be found at https://github.com/projectcalico/calico/releases
   # Please note that if you are getting 403s from Github, it's also useful to set the version manually. However there is rarely a need for that!
-  # calico_version = "v3.32.1"
+  # calico_version = "v3.32.4"
 
   # If you want to disable the k3s kube-proxy, use this flag. The default is "false".
   # Ensure that your CNI is capable of handling all the functionalities typically covered by kube-proxy.
@@ -1747,7 +1747,7 @@ encryption:
 
   # If you want to pin a specific cert-manager Helm chart version, set it below.
   # Unset uses the reviewed module default. Set "latest" or legacy "*" only if you intentionally want to float to the latest chart.
-  # cert_manager_version = "v1.20.3"
+  # cert_manager_version = "v1.20.5"
 
   # Cert manager, all cert-manager helm values can be found at https://github.com/cert-manager/cert-manager/blob/master/deploy/charts/cert-manager/values.yaml
   # If you want to merge extra values into defaults (or cert_manager_values), use cert_manager_merge_values.
@@ -1976,7 +1976,7 @@ controller:
 
   # If you want to pin a specific HAProxy Helm chart version, set it below.
   # Unset uses the reviewed module default. Set "latest" or legacy "*" only if you intentionally want to float to the latest chart.
-  # haproxy_version = "1.52.1"
+  # haproxy_version = "1.54.4"
 
   # Additional transport peers that MUST send PROXY protocol, not HTTP header trust.
   # Use only observed, controlled peer /32 or /128 addresses; examples are placeholders.
@@ -2050,7 +2050,7 @@ replicas: 3
 
   # Longhorn/Rancher/chart bootstrap controls.
   # Unset Longhorn/Rancher/chart versions use reviewed module defaults; set "latest" or legacy "*" only for intentional floating chart behavior.
-  # longhorn_version = "v1.12.0"
+  # longhorn_version = "v1.12.2"
   # rancher_version = "2.14.3"
   # longhorn_helmchart_bootstrap = false
   # rancher_helmchart_bootstrap = false
