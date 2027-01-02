@@ -238,6 +238,72 @@ locals {
     }
   ]...)
 
+  persistent_volume_candidate_agent_keys = {
+    for slot_key, vol in var.persistent_volumes :
+    slot_key => [
+      for agent_key, agent in local.agent_nodes : agent_key
+      if agent.nodepool_name == trimspace(vol.attach_to.nodepool) && tostring(agent.index) == tostring(floor(tonumber(trimspace(vol.attach_to.node_index))))
+    ]
+    if vol.attach_to != null
+  }
+
+  persistent_volume_target_agent_key = {
+    for slot_key, matches in local.persistent_volume_candidate_agent_keys :
+    slot_key => matches[0]
+    if length(matches) == 1
+  }
+
+  persistent_volume_mount_path = {
+    for slot_key, vol in var.persistent_volumes :
+    slot_key => coalesce(vol.mount_path, "/var/longhorn")
+    if vol.format
+  }
+
+  formatted_attached_persistent_volumes = {
+    for slot_key, vol in var.persistent_volumes :
+    slot_key => vol
+    if vol.format && contains(keys(local.persistent_volume_target_agent_key), slot_key)
+  }
+
+  formatted_persistent_volume_slots_by_agent = {
+    for agent_key in keys(local.agent_nodes) :
+    agent_key => sort([
+      for slot_key in keys(local.formatted_attached_persistent_volumes) :
+      slot_key
+      if local.persistent_volume_target_agent_key[slot_key] == agent_key
+    ])
+  }
+
+  persistent_volume_configure_input_by_slot = {
+    for slot_key, vol in local.formatted_attached_persistent_volumes : slot_key => {
+      ssh_user            = "root"
+      ssh_private_key     = var.ssh_private_key
+      ssh_agent_identity  = local.ssh_agent_identity
+      ssh_host            = local.agent_ips[local.persistent_volume_target_agent_key[slot_key]]
+      ssh_port            = var.ssh_port
+      ssh_timeout         = "45s"
+      bastion_host        = local.ssh_bastion.bastion_host
+      bastion_port        = local.ssh_bastion.bastion_port
+      bastion_user        = local.ssh_bastion.bastion_user
+      bastion_private_key = local.ssh_bastion.bastion_private_key
+      mount_script = join("\n", [
+        "bash -euo pipefail <<'KH_PV_MOUNT'",
+        "DEVICE='${replace(hcloud_volume.persistent[slot_key].linux_device, "'", "'\\''")}'",
+        "MOUNT_PATH='${replace(local.persistent_volume_mount_path[slot_key], "'", "'\\''")}'",
+        "FSTYPE='${replace(vol.filesystem, "'", "'\\''")}'",
+        local.persistent_volume_mount_script_body,
+        "KH_PV_MOUNT",
+      ])
+      unmount_script = join("\n", [
+        "bash -euo pipefail <<'KH_PV_UNMOUNT'",
+        "DEVICE='${replace(hcloud_volume.persistent[slot_key].linux_device, "'", "'\\''")}'",
+        "MOUNT_PATH='${replace(local.persistent_volume_mount_path[slot_key], "'", "'\\''")}'",
+        local.persistent_volume_unmount_script_body,
+        "KH_PV_UNMOUNT",
+      ])
+    }
+  }
+
   longhorn_v2_block_disks = merge(
     {
       for k, v in local.agent_nodes :
@@ -268,6 +334,16 @@ locals {
         source_key = k
       }
       if var.enable_longhorn && local.longhorn_v2_enabled && !local.control_plane_nodes[v.node_key].disable_longhorn_v2 && !v.format && try(v.labels["kube-hetzner/longhorn-v2-disk"], "") == "true"
+    },
+    {
+      for slot_key, agent_key in local.persistent_volume_target_agent_key :
+      "persistent-${slot_key}" => {
+        role       = "agent"
+        node_key   = agent_key
+        source     = "persistent_volume"
+        source_key = slot_key
+      }
+      if var.enable_longhorn && local.longhorn_v2_enabled && !var.persistent_volumes[slot_key].format && var.persistent_volumes[slot_key].longhorn_v2_disk && !local.agent_nodes[agent_key].disable_longhorn_v2
     },
   )
 }
@@ -426,6 +502,19 @@ resource "terraform_data" "agents" {
     terraform_data.kustomization,
     terraform_data.rke2_kustomization,
   ]
+
+  # Ensure any formatted decoupled persistent_volumes attached to this agent
+  # are mounted (e.g. /var/longhorn) before k3s-agent/rke2-agent starts, while
+  # preserving zero diff when var.persistent_volumes is empty.
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for slot_key in local.formatted_persistent_volume_slots_by_agent[each.key] :
+        terraform_data.configure_persistent_volume[slot_key].id != ""
+      ])
+      error_message = "Formatted persistent_volumes attached to this agent must finish mounting before k3s-agent/rke2-agent starts."
+    }
+  }
 }
 moved {
   from = null_resource.agents
@@ -660,6 +749,134 @@ resource "terraform_data" "configure_attached_agent_volume" {
   ]
 }
 
+# Standalone Hetzner Cloud Volumes decoupled from server lifecycle (#2299).
+# Keyed by stable slot name and scoped by location (no inline server_id) so
+# replacing an agent server, migrating nodepools, or setting attach_to = null
+# never destroys or recreates the underlying volume.
+resource "hcloud_volume" "persistent" {
+  for_each = var.persistent_volumes
+
+  name              = coalesce(each.value.name != null ? trimspace(each.value.name) : null, "${var.cluster_name}-pv-${each.key}")
+  size              = each.value.size
+  location          = each.value.location
+  format            = each.value.format ? each.value.filesystem : null
+  delete_protection = coalesce(each.value.delete_protection, true)
+
+  labels = merge(
+    coalesce(each.value.labels, {}),
+    {
+      provisioner = "terraform"
+      cluster     = var.cluster_name
+      scope       = "persistent-volume"
+      slot        = each.key
+    }
+  )
+}
+
+resource "hcloud_volume_attachment" "persistent" {
+  for_each = local.persistent_volume_target_agent_key
+
+  volume_id = hcloud_volume.persistent[each.key].id
+  server_id = module.agents[each.value].id
+  automount = false
+}
+
+# Mounts formatted persistent_volumes by existing filesystem UUID without ever
+# formatting on re-attach, and cleanly flushes + unmounts + cleans /etc/fstab
+# before detachment when moving across servers or replacing the attached agent.
+resource "terraform_data" "configure_persistent_volume" {
+  for_each = local.formatted_attached_persistent_volumes
+
+  triggers_replace = {
+    agent_id      = module.agents[local.persistent_volume_target_agent_key[each.key]].id
+    volume_id     = hcloud_volume.persistent[each.key].id
+    attachment_id = hcloud_volume_attachment.persistent[each.key].id
+    mount_path    = local.persistent_volume_mount_path[each.key]
+    filesystem    = each.value.filesystem
+  }
+
+  input = local.persistent_volume_configure_input_by_slot[each.key]
+
+  connection {
+    user           = self.input.ssh_user
+    private_key    = self.input.ssh_private_key
+    agent_identity = self.input.ssh_agent_identity
+    host           = self.input.ssh_host
+    port           = self.input.ssh_port
+    timeout        = self.input.ssh_timeout
+
+    bastion_host        = self.input.bastion_host
+    bastion_port        = self.input.bastion_port
+    bastion_user        = self.input.bastion_user
+    bastion_private_key = self.input.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [self.input.mount_script]
+  }
+
+  provisioner "remote-exec" {
+    when       = destroy
+    on_failure = continue
+    inline     = [self.input.unmount_script]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.tailscale_remote_exec_bootstrap_enabled ? terraform_data.tailscale_agents[local.persistent_volume_target_agent_key[each.key]].id != "" : true
+      error_message = "Tailscale agent bootstrap must complete before configuring persistent volumes."
+    }
+  }
+}
+
+# Online filesystem growth when persistent_volumes[*].size increases, isolated
+# from configure_persistent_volume so growing a live volume never triggers
+# unmount/detach.
+resource "terraform_data" "resize_persistent_volume" {
+  for_each = local.formatted_attached_persistent_volumes
+
+  triggers_replace = {
+    agent_id    = module.agents[local.persistent_volume_target_agent_key[each.key]].id
+    volume_id   = hcloud_volume.persistent[each.key].id
+    volume_size = hcloud_volume.persistent[each.key].size
+    mount_path  = local.persistent_volume_mount_path[each.key]
+    filesystem  = each.value.filesystem
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.agent_ips[local.persistent_volume_target_agent_key[each.key]]
+    port           = var.ssh_port
+
+    bastion_host        = local.ssh_bastion.bastion_host
+    bastion_port        = local.ssh_bastion.bastion_port
+    bastion_user        = local.ssh_bastion.bastion_user
+    bastion_private_key = local.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      join("\n", [
+        "bash -euo pipefail <<'KH_PV_RESIZE'",
+        "DEVICE='${replace(hcloud_volume.persistent[each.key].linux_device, "'", "'\\''")}'",
+        "MOUNT_PATH='${replace(local.persistent_volume_mount_path[each.key], "'", "'\\''")}'",
+        "FSTYPE='${replace(each.value.filesystem, "'", "'\\''")}'",
+        local.persistent_volume_resize_script_body,
+        "KH_PV_RESIZE",
+      ])
+    ]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = terraform_data.configure_persistent_volume[each.key].id != ""
+      error_message = "Persistent volume mount must complete before online filesystem resize."
+    }
+  }
+}
+
 # Registers raw unformatted Hetzner volumes as Longhorn V2 SPDK block disks on
 # the owning nodes.longhorn.io CR (#2310). Empty when longhorn_data_engine = "v1".
 resource "terraform_data" "configure_longhorn_v2_disk" {
@@ -668,8 +885,8 @@ resource "terraform_data" "configure_longhorn_v2_disk" {
   triggers_replace = {
     node_id            = each.value.role == "control_plane" ? module.control_planes[each.value.node_key].id : module.agents[each.value.node_key].id
     node_name          = each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name
-    volume_id          = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)
-    linux_device       = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device)
+    volume_id          = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : (each.value.source == "persistent_volume" ? hcloud_volume.persistent[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id))
+    linux_device       = each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : (each.value.source == "persistent_volume" ? hcloud_volume.persistent[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device))
     longhorn_namespace = var.longhorn_namespace
     data_engine        = var.longhorn_data_engine
   }
@@ -691,8 +908,8 @@ resource "terraform_data" "configure_longhorn_v2_disk" {
     inline = [
       join("\n", [
         "export NODE_NAME='${replace(each.value.role == "control_plane" ? module.control_planes[each.value.node_key].name : module.agents[each.value.node_key].name, "'", "'\\''")}'",
-        "export DISK_NAME='kh-v2-${replace(tostring(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id)), "'", "'\\''")}'",
-        "export DISK_PATH='${replace(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device), "'", "'\\''")}'",
+        "export DISK_NAME='kh-v2-${replace(tostring(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].id : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].id : (each.value.source == "persistent_volume" ? hcloud_volume.persistent[each.value.source_key].id : hcloud_volume.attached_control_plane_volume[each.value.source_key].id))), "'", "'\\''")}'",
+        "export DISK_PATH='${replace(each.value.source == "longhorn_volume" ? hcloud_volume.longhorn_volume[each.value.source_key].linux_device : (each.value.source == "attached_agent_volume" ? hcloud_volume.attached_agent_volume[each.value.source_key].linux_device : (each.value.source == "persistent_volume" ? hcloud_volume.persistent[each.value.source_key].linux_device : hcloud_volume.attached_control_plane_volume[each.value.source_key].linux_device)), "'", "'\\''")}'",
         "export LONGHORN_NS='${replace(var.longhorn_namespace, "'", "'\\''")}'",
         "export KUBECTL='${replace(local.kubectl_cli, "'", "'\\''")}'",
         "bash -euo pipefail <<'KH_LONGHORN_V2_DISK'",
@@ -709,6 +926,8 @@ resource "terraform_data" "configure_longhorn_v2_disk" {
     hcloud_volume.longhorn_volume,
     hcloud_volume.attached_agent_volume,
     hcloud_volume.attached_control_plane_volume,
+    hcloud_volume.persistent,
+    hcloud_volume_attachment.persistent,
   ]
 }
 
@@ -918,6 +1137,9 @@ resource "terraform_data" "agent_drain_on_destroy" {
     terraform_data.configure_longhorn_v2_disk,
     hcloud_volume.attached_agent_volume,
     terraform_data.configure_attached_agent_volume,
+    hcloud_volume_attachment.persistent,
+    terraform_data.configure_persistent_volume,
+    terraform_data.resize_persistent_volume,
     hcloud_floating_ip_assignment.agents,
     terraform_data.configure_floating_ip,
     terraform_data.control_planes,

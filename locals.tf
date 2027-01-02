@@ -3161,7 +3161,7 @@ fi
 
 API_READY=false
 for _ in $(seq 1 15); do
-  if [ "$("$${KCTL[@]}" get --raw=/readyz 2>/dev/null || true)" = "ok" ]; then
+  if [ "$("$${KCTL[@]}" get --raw=/readyz 9>&- 2>/dev/null || true)" = "ok" ]; then
     API_READY=true
     break
   fi
@@ -3173,21 +3173,24 @@ if [ "$API_READY" != "true" ]; then
   exit 1
 fi
 
-if ! "$${KCTL[@]}" get node "$NODE_NAME" >/dev/null 2>&1; then
+if ! "$${KCTL[@]}" get node "$NODE_NAME" 9>&- >/dev/null 2>&1; then
   echo "Kubernetes node $NODE_NAME is already absent; nothing to drain."
+  if [ "$DELETE_NODE" = "true" ]; then
+    "$${KCTL[@]}" -n kube-system delete secret "$${NODE_NAME}.node-password.k3s" "$${NODE_NAME}.node-password.rke2" --ignore-not-found=true 9>&- >/dev/null 2>&1 || true
+  fi
   exit 0
 fi
 
 echo "Cordoning Kubernetes node $NODE_NAME before destroy..."
-"$${KCTL[@]}" cordon "$NODE_NAME"
+"$${KCTL[@]}" cordon "$NODE_NAME" 9>&-
 
-if [ "$EVICT_LONGHORN" = "true" ] && "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" >/dev/null 2>&1; then
+if [ "$EVICT_LONGHORN" = "true" ] && "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" 9>&- >/dev/null 2>&1; then
   echo "Disabling Longhorn scheduling and requesting replica eviction on $NODE_NAME (namespace=$LONGHORN_NS)..."
-  "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p '{"spec":{"allowScheduling":false,"evictionRequested":true}}'
+  "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p '{"spec":{"allowScheduling":false,"evictionRequested":true}}' 9>&-
 
   DEADLINE=$((SECONDS + TIMEOUT))
   while true; do
-    if ! REPLICAS_RAW="$("$${KCTL[@]}" -n "$LONGHORN_NS" get replicas.longhorn.io -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeID --no-headers 2>&1)"; then
+    if ! REPLICAS_RAW="$("$${KCTL[@]}" -n "$LONGHORN_NS" get replicas.longhorn.io -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeID --no-headers 9>&- 2>&1)"; then
       if [ "$SECONDS" -ge "$DEADLINE" ]; then
         echo "ERROR: Timed out querying Longhorn replicas for $NODE_NAME: $REPLICAS_RAW" >&2
         exit 1
@@ -3219,14 +3222,193 @@ echo "Draining Kubernetes node $NODE_NAME (timeout=$${TIMEOUT}s, respecting PodD
 "$${KCTL[@]}" drain "$NODE_NAME" \
   --ignore-daemonsets \
   --delete-emptydir-data \
-  --timeout="$${TIMEOUT}s"
+  --timeout="$${TIMEOUT}s" 9>&-
 
 if [ "$DELETE_NODE" = "true" ]; then
-  echo "Deleting Kubernetes node object $NODE_NAME..."
-  "$${KCTL[@]}" delete node "$NODE_NAME" --ignore-not-found=true
+  echo "Deleting Kubernetes node object $NODE_NAME and stale node-password secret(s)..."
+  "$${KCTL[@]}" delete node "$NODE_NAME" --ignore-not-found=true 9>&-
+  "$${KCTL[@]}" -n kube-system delete secret "$${NODE_NAME}.node-password.k3s" "$${NODE_NAME}.node-password.rke2" --ignore-not-found=true 9>&-
+  if [ "$EVICT_LONGHORN" = "true" ] && "$${KCTL[@]}" -n "$LONGHORN_NS" get nodes.longhorn.io "$NODE_NAME" 9>&- >/dev/null 2>&1; then
+    "$${KCTL[@]}" -n "$LONGHORN_NS" patch nodes.longhorn.io "$NODE_NAME" --type=merge -p '{"spec":{"evictionRequested":false}}' 9>&- || true
+  fi
 fi
 
 echo "Successfully drained $NODE_NAME prior to destroy."
+EOT
+
+  persistent_volume_mount_script_body = <<-EOT
+systemctl enable --now iscsid >/dev/null 2>&1 || true
+
+dev_ready=false
+for _ in $(seq 1 30); do
+  if [ -b "$DEVICE" ]; then
+    dev_ready=true
+    break
+  fi
+  sleep 2
+done
+if [ "$dev_ready" != "true" ]; then
+  echo "ERROR: Persistent volume block device $DEVICE did not appear within 60s." >&2
+  exit 1
+fi
+
+detected_fstype=""
+uuid=""
+for _ in $(seq 1 15); do
+  detected_fstype="$(blkid -c /dev/null -s TYPE -o value "$DEVICE" 2>/dev/null || true)"
+  uuid="$(blkid -c /dev/null -s UUID -o value "$DEVICE" 2>/dev/null || true)"
+  if [ -n "$detected_fstype" ] && [ -n "$uuid" ]; then
+    break
+  fi
+  udevadm settle >/dev/null 2>&1 || true
+  sleep 2
+done
+
+if [ -z "$uuid" ] || [ -z "$detected_fstype" ]; then
+  echo "ERROR: No existing filesystem/UUID detected on persistent volume $DEVICE; refusing to format automatically." >&2
+  exit 1
+fi
+
+if [ "$detected_fstype" != "$FSTYPE" ]; then
+  echo "ERROR: Detected filesystem '$detected_fstype' on $DEVICE does not match configured filesystem '$FSTYPE'; refusing to mount." >&2
+  exit 1
+fi
+
+mkdir -p "$MOUNT_PATH" >/dev/null
+
+{
+  findmnt -rn -S "$DEVICE" -o TARGET || true
+  findmnt -rn -S "UUID=$uuid" -o TARGET || true
+} | sort -u | while read -r current_mount; do
+  if [ -n "$current_mount" ] && [ "$current_mount" != "$MOUNT_PATH" ]; then
+    umount "$current_mount"
+  fi
+done
+
+if mountpoint -q "$MOUNT_PATH"; then
+  mounted_source="$(findmnt -rn -M "$MOUNT_PATH" -o SOURCE 2>/dev/null | head -n 1 || true)"
+  mounted_uuid="$(blkid -c /dev/null -s UUID -o value "$mounted_source" 2>/dev/null || true)"
+  if [ "$mounted_uuid" != "$uuid" ]; then
+    echo "ERROR: $MOUNT_PATH is already mounted by a different device ($mounted_source, UUID=$mounted_uuid != $uuid); refusing to overwrite mount." >&2
+    exit 1
+  fi
+fi
+
+mountpoint -q "$MOUNT_PATH" || mount -t "$FSTYPE" -o discard,defaults "$DEVICE" "$MOUNT_PATH"
+
+dev_real="$(basename "$(readlink -f "$DEVICE" 2>/dev/null || true)")"
+if [ -n "$dev_real" ] && [ -w "/sys/class/block/$dev_real/device/rescan" ]; then
+  echo 1 > "/sys/class/block/$dev_real/device/rescan" 2>/dev/null || true
+  udevadm settle >/dev/null 2>&1 || true
+fi
+
+case "$FSTYPE" in
+  ext4) resize2fs "$DEVICE" ;;
+  xfs) xfs_growfs "$MOUNT_PATH" ;;
+  *) echo "ERROR: Unsupported persistent volume filesystem type: $FSTYPE" >&2; exit 1 ;;
+esac
+
+FSTAB_LOCK="$${KH_FSTAB_LOCK:-/run/kh-fstab.lock}"
+if command -v flock >/dev/null 2>&1; then
+  exec 8>"$FSTAB_LOCK"
+  flock -w 60 8
+fi
+tmp_fstab="$(mktemp)"
+awk -v path="$MOUNT_PATH" -v uuid="$uuid" -v device="$DEVICE" '$0 ~ /^#/ || ($1 != "UUID=" uuid && $1 != device && $2 != path) { print }' /etc/fstab > "$tmp_fstab"
+printf 'UUID=%s %s %s discard,nofail,defaults 0 0\n' "$uuid" "$MOUNT_PATH" "$FSTYPE" >> "$tmp_fstab"
+cat "$tmp_fstab" > /etc/fstab
+rm -f "$tmp_fstab"
+if command -v flock >/dev/null 2>&1; then
+  flock -u 8 || true
+  exec 8>&-
+fi
+EOT
+
+  persistent_volume_resize_script_body = <<-EOT
+if [ ! -b "$DEVICE" ]; then
+  echo "ERROR: Persistent volume block device $DEVICE is not present for resize." >&2
+  exit 1
+fi
+if ! mountpoint -q "$MOUNT_PATH"; then
+  echo "ERROR: Persistent volume mount path $MOUNT_PATH is not mounted for resize." >&2
+  exit 1
+fi
+dev_real="$(basename "$(readlink -f "$DEVICE" 2>/dev/null || true)")"
+if [ -n "$dev_real" ] && [ -w "/sys/class/block/$dev_real/device/rescan" ]; then
+  echo 1 > "/sys/class/block/$dev_real/device/rescan" 2>/dev/null || true
+  udevadm settle >/dev/null 2>&1 || true
+fi
+case "$FSTYPE" in
+  ext4) resize2fs "$DEVICE" ;;
+  xfs) xfs_growfs "$MOUNT_PATH" ;;
+  *) echo "ERROR: Unsupported persistent volume filesystem type: $FSTYPE" >&2; exit 1 ;;
+esac
+EOT
+
+  persistent_volume_unmount_script_body = <<-EOT
+uuid=""
+if [ -b "$DEVICE" ]; then
+  uuid="$(blkid -c /dev/null -s UUID -o value "$DEVICE" 2>/dev/null || true)"
+fi
+
+sync || true
+
+if [ -f /etc/fstab ]; then
+  FSTAB_LOCK="$${KH_FSTAB_LOCK:-/run/kh-fstab.lock}"
+  if command -v flock >/dev/null 2>&1; then
+    exec 8>"$FSTAB_LOCK"
+    flock -w 60 8
+  fi
+  tmp_fstab="$(mktemp)"
+  awk -v uuid="$uuid" -v device="$DEVICE" '
+    $0 ~ /^#/ { print; next }
+    device != "" && $1 == device { next }
+    uuid != "" && $1 == "UUID=" uuid { next }
+    { print }
+  ' /etc/fstab > "$tmp_fstab"
+  cat "$tmp_fstab" > /etc/fstab
+  rm -f "$tmp_fstab"
+  if command -v flock >/dev/null 2>&1; then
+    flock -u 8 || true
+    exec 8>&-
+  fi
+fi
+
+if mountpoint -q "$MOUNT_PATH"; then
+  mounted_source="$(findmnt -rn -M "$MOUNT_PATH" -o SOURCE 2>/dev/null | head -n 1 || true)"
+  mounted_uuid="$(blkid -c /dev/null -s UUID -o value "$mounted_source" 2>/dev/null || true)"
+  resolved_src="$(readlink -f "$mounted_source" 2>/dev/null || true)"
+  resolved_dev="$(readlink -f "$DEVICE" 2>/dev/null || true)"
+  should_unmount=false
+  if [ -n "$uuid" ] && [ "$mounted_uuid" = "$uuid" ]; then
+    should_unmount=true
+  elif [ -n "$mounted_source" ] && [ "$mounted_source" = "$DEVICE" ]; then
+    should_unmount=true
+  elif [ -n "$resolved_dev" ] && [ -n "$resolved_src" ] && [ "$resolved_src" = "$resolved_dev" ]; then
+    should_unmount=true
+  elif [ ! -b "$DEVICE" ] && [ -n "$mounted_source" ] && [ ! -b "$mounted_source" ]; then
+    case "$mounted_source" in
+      /dev/*) should_unmount=true ;;
+    esac
+  fi
+  if [ "$should_unmount" = "true" ]; then
+    unmounted=false
+    for _ in 1 2 3; do
+      sync || true
+      if umount "$MOUNT_PATH" 2>/dev/null; then
+        unmounted=true
+        break
+      fi
+      sleep 2
+    done
+    if [ "$unmounted" != "true" ]; then
+      echo "Warning: $MOUNT_PATH remained busy before detach (e.g. DaemonSet mount reference); flushing and running lazy unmount." >&2
+      sync || true
+      umount -l "$MOUNT_PATH" 2>/dev/null || true
+    fi
+  fi
+fi
+sync || true
 EOT
 
   agent_drain_on_destroy_input_by_node = var.agent_drain_on_destroy == null ? {} : {

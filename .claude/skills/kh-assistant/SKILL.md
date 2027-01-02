@@ -116,14 +116,14 @@ grep 'variable "<name>"' variables.tf
 
 ### Current v3 Baseline
 
-Verify the live tag at startup; the checked-in release baseline is **v3.6.0**.
+Verify the live tag at startup; the checked-in release baseline is **v3.7.0**.
 
 | Fact | Current contract |
 |------|------------------|
 | Kubernetes distribution | k3s is the default; RKE2 is supported via `kubernetes_distribution = "rke2"` |
 | Kubernetes version policy | k3s defaults to the upstream `stable` channel; pin a version/channel when reproducibility or v2 minor preservation matters |
 | Node OS | Brand-new nodepools default to Leap Micro (`leapmicro`); openSUSE Leap 16.1 Immutable (`os = "leap-immutable"`) is available as an opt-in successor to Leap Micro 6.2; existing MicroOS nodepools remain supported and are preserved on normal v2 upgrades |
-| Longhorn storage | Classic V1 (`longhorn_data_engine = "v1"`) is the default; opt-in Longhorn V2 SPDK (`longhorn_data_engine = "v2" \| "both"`) configures hugepages/`nvme_tcp` pre-kubelet, creates `longhorn-v2` StorageClass, and registers raw `longhorn_volume` / `kube-hetzner/longhorn-v2-disk = "true"` raw `attached_volumes` |
+| Longhorn storage | Classic V1 (`longhorn_data_engine = "v1"`) is the default; opt-in Longhorn V2 SPDK (`longhorn_data_engine = "v2" \| "both"`) configures hugepages/`nvme_tcp` pre-kubelet, creates `longhorn-v2` StorageClass, and registers raw `longhorn_volume` / `kube-hetzner/longhorn-v2-disk = "true"` raw `attached_volumes`; decoupled `persistent_volumes` slots survive server replacement and cross-pool/cross-arch moves |
 | Addon versions | Unset addon version inputs use the reviewed deterministic module matrix; `latest` is an explicit opt-in to floating upstream behavior |
 
 ---
@@ -172,7 +172,7 @@ Verify the live tag at startup; the checked-in release baseline is **v3.6.0**.
 | Normal HA | 3 control planes, 2+ agents, one primary Hetzner Network |
 | Private-only | NAT router (1–3 self-healing replicas via `nat_router.replicas`, `locations`, opt-in `enable_placement_group`) and private control-plane LB on the primary Network |
 | Public cluster -> NAT migration | 2-phase zero-mass-reboot flow: Phase 1 `nat_router.retain_node_public_ips = true`, Phase 2 `retain_node_public_ips = false` + `scripts/migrate-to-nat-router.sh` (`docs/private-network-egress.md`) |
-| Safe static agent drain & serial roll | `agent_drain_on_destroy` (disarm with `enabled = false` before full destroy) + `scripts/roll-node.sh` for one-node-at-a-time resize/replace (`docs/operations.md`) |
+| Safe static agent drain & serial roll | `agent_drain_on_destroy` (disarm with `enabled = false` before full destroy) + `scripts/roll-node.sh` for one-node-at-a-time resize/replace (`docs/operations.md`); `persistent_volumes` + `append_random_suffix = false` + `scripts/roll-node.sh --replace` supports same-name node replacement with auto-cleaned `node-password` secrets and preserved storage slots |
 | HAProxy same-node public-IP hairpin | Opt-in `haproxy_trust_node_public_ips = true` (after verifying PROXY-protocol peer requirements in `docs/haproxy-proxy-protocol.md`) |
 | Zero-lockout SSH port change | 3-step staged rollout via `ssh_additional_ports` + `enable_ssh_port_reconcile = true` (`docs/ssh.md#ssh-port-lifecycle`) |
 | Fresh bootstrap on a minor channel | `k3s_bootstrap_version` / `rke2_bootstrap_version` pins initial/autoscaler installs while SUC keeps following `k3s_channel` / `rke2_channel` |

@@ -88,6 +88,8 @@
 | [hcloud_volume.attached_agent_volume](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/volume) | resource |
 | [hcloud_volume.attached_control_plane_volume](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/volume) | resource |
 | [hcloud_volume.longhorn_volume](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/volume) | resource |
+| [hcloud_volume.persistent](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/volume) | resource |
+| [hcloud_volume_attachment.persistent](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/volume_attachment) | resource |
 | [local_file.cert_manager_values](https://registry.terraform.io/providers/hashicorp/local/latest/docs/resources/file) | resource |
 | [local_file.cilium_values](https://registry.terraform.io/providers/hashicorp/local/latest/docs/resources/file) | resource |
 | [local_file.csi_driver_smb_values](https://registry.terraform.io/providers/hashicorp/local/latest/docs/resources/file) | resource |
@@ -121,6 +123,7 @@
 | [terraform_data.configure_floating_ip](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.configure_longhorn_v2_disk](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.configure_longhorn_volume](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
+| [terraform_data.configure_persistent_volume](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.control_plane_config](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.control_plane_config_rke2](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.control_plane_os_update_services](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
@@ -145,6 +148,7 @@
 | [terraform_data.nat_router_extra_runcmd](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.nat_router_fail2ban](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.post_install_readiness](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
+| [terraform_data.resize_persistent_volume](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.rke2_ingress_load_balancer_destroy_cleanup](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.rke2_kustomization](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.rke2_post_install_readiness](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
@@ -374,6 +378,7 @@
 | <a name="input_node_connection_overrides"></a> [node\_connection\_overrides](#input\_node\_connection\_overrides) | Optional map of node name => SSH host override. Use this to route Terraform SSH/provisioning through external access or overlay networks managed outside this module (for example ZeroTier, WireGuard, or Cloudflare Tunnel/WARP). For kube-hetzner-managed Tailscale node transport, use node\_transport\_mode="tailscale". Cloudflare Access/Tunnel is external access only; Cloudflare Mesh/WARP is not a supported v3 node transport. | `map(string)` | `{}` | no |
 | <a name="input_node_transport_mode"></a> [node\_transport\_mode](#input\_node\_transport\_mode) | Kubernetes node transport mode. "hetzner\_private" keeps the classic Hetzner private Network transport. "tailscale" makes Tailscale the official node transport and secure Tailnet access path for single-network hardening and supported large-cluster multinetwork topologies. | `string` | `"hetzner_private"` | no |
 | <a name="input_optional_bastion_host"></a> [optional\_bastion\_host](#input\_optional\_bastion\_host) | Optional bastion host used to connect to cluster nodes. Useful when using a pre-existing NAT router. | <pre>object({<br/>    bastion_host        = string<br/>    bastion_port        = number<br/>    bastion_user        = string<br/>    bastion_private_key = string<br/>  })</pre> | `null` | no |
+| <a name="input_persistent_volumes"></a> [persistent\_volumes](#input\_persistent\_volumes) | Optional map of standalone Hetzner Cloud Volumes decoupled from server lifecycle (#2299). Default {} creates zero extra resources (zero diff on existing clusters). Each map key is a stable storage slot whose underlying hcloud\_volume (with delete\_protection = true by default; set delete\_protection = false and apply before intentionally deleting a volume) survives agent server replacement, nodepool retirement, cross-architecture migration, or temporary detachment (attach\_to = null). Attachments are managed separately via hcloud\_volume\_attachment. Supports formatted ext4/xfs volumes mounted by filesystem UUID (never reformatted on re-attach, with online filesystem growth) and raw Longhorn V2 SPDK block disks (format = false, longhorn\_v2\_disk = true). | <pre>map(object({<br/>    size     = number<br/>    location = string<br/>    attach_to = optional(object({<br/>      nodepool   = string<br/>      node_index = string<br/>    }), null)<br/>    format            = optional(bool, true)<br/>    filesystem        = optional(string, "ext4")<br/>    mount_path        = optional(string, null)<br/>    longhorn_v2_disk  = optional(bool, false)<br/>    delete_protection = optional(bool, true)<br/>    name              = optional(string, null)<br/>    labels            = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_postinstall_exec"></a> [postinstall\_exec](#input\_postinstall\_exec) | Additional to execute after the install calls, for example restoring a backup. | `list(string)` | `[]` | no |
 | <a name="input_prefer_bundled_bin"></a> [prefer\_bundled\_bin](#input\_prefer\_bundled\_bin) | Whether to use the bundled k3s mount binary instead of the one from the distro's util-linux package. | `bool` | `false` | no |
 | <a name="input_preinstall_exec"></a> [preinstall\_exec](#input\_preinstall\_exec) | Additional to execute before the install calls, for example fetching and installing certs. | `list(string)` | `[]` | no |
@@ -477,6 +482,7 @@
 | <a name="output_network_id"></a> [network\_id](#output\_network\_id) | The ID of the HCloud network. |
 | <a name="output_nginx_values"></a> [nginx\_values](#output\_nginx\_values) | Helm values.yaml used for nginx-ingress |
 | <a name="output_node_transport_mode"></a> [node\_transport\_mode](#output\_node\_transport\_mode) | Effective Kubernetes node transport mode. |
+| <a name="output_persistent_volumes"></a> [persistent\_volumes](#output\_persistent\_volumes) | Standalone persistent Hetzner Cloud Volumes keyed by slot name, including volume ID, device path, location, size, and current attachment. |
 | <a name="output_ssh_key_id"></a> [ssh\_key\_id](#output\_ssh\_key\_id) | The ID of the HCloud SSH key. |
 | <a name="output_tailscale_agent_magicdns_hosts"></a> [tailscale\_agent\_magicdns\_hosts](#output\_tailscale\_agent\_magicdns\_hosts) | Tailnet MagicDNS hostnames for static agent nodes when node\_transport\_mode is tailscale. |
 | <a name="output_tailscale_control_plane_magicdns_hosts"></a> [tailscale\_control\_plane\_magicdns\_hosts](#output\_tailscale\_control\_plane\_magicdns\_hosts) | Tailnet MagicDNS hostnames for control-plane nodes when node\_transport\_mode is tailscale. |

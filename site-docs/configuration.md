@@ -94,6 +94,7 @@
 - `longhorn_v2_hugepages_2mi`
 - `longhorn_v2_cpu_mask`
 - `longhorn_v2_interrupt_mode`
+- `persistent_volumes`
 - `enable_hetzner_csi`
 - `hetzner_ccm_version`
 - `enable_robot_ccm`

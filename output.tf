@@ -260,3 +260,22 @@ output "vswitch_subnet" {
   description = "Attributes of the vSwitch subnet."
   value       = try(hcloud_network_subnet.vswitch_subnet[0], null)
 }
+
+output "persistent_volumes" {
+  description = "Standalone persistent Hetzner Cloud Volumes keyed by slot name, including volume ID, device path, location, size, and current attachment."
+  value = {
+    for k, vol in hcloud_volume.persistent : k => {
+      id                = vol.id
+      name              = vol.name
+      location          = vol.location
+      size              = vol.size
+      linux_device      = vol.linux_device
+      format            = var.persistent_volumes[k].format ? var.persistent_volumes[k].filesystem : null
+      mount_path        = var.persistent_volumes[k].format ? local.persistent_volume_mount_path[k] : null
+      longhorn_v2_disk  = var.persistent_volumes[k].longhorn_v2_disk
+      delete_protection = vol.delete_protection
+      attached_agent    = lookup(local.persistent_volume_target_agent_key, k, null)
+      attached_server   = try(module.agents[local.persistent_volume_target_agent_key[k]].name, null)
+    }
+  }
+}

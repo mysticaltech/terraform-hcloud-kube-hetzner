@@ -212,7 +212,7 @@ def check_consumers(repo):
                      (repo / "init.tf").read_text())
     assert "local.first_control_plane_ip" in (repo / "kubeconfig.tf").read_text()
     assert "local.first_control_plane_ip" in (repo / "kustomization_user.tf").read_text()
-    assert count == 52, f"Review new/removed connection blocks: {count}"
+    assert count == 54, f"Review new/removed connection blocks: {count}"
     print(f"PASS source contract: {count} connection consumers; NAT/Robot routes remain independent")
 
 
